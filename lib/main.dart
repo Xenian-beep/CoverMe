@@ -1,7 +1,11 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:hive_flutter/hive_flutter.dart';
+import 'package:workmanager/workmanager.dart';
+import 'background_tasks.dart';
 import 'models/series.dart';
 import 'screens/main_screen.dart';
+import 'services/notification_service.dart';
 import 'services/scraper_service.dart';
 import 'theme/app_theme.dart';
 
@@ -12,19 +16,25 @@ void main() async {
   await Hive.initFlutter();
   Hive.registerAdapter(SeriesAdapter());
   await Hive.openBox<Series>('seriesBox');
-  final configBox = await Hive.openBox('configBox');
-
-  // Restore the saved theme choice, then persist any future change.
-  final saved = configBox.get('themeMode') as String?;
-  themeModeNotifier.value = ThemeMode.values.firstWhere(
-    (m) => m.name == saved,
-    orElse: () => ThemeMode.system,
-  );
-  themeModeNotifier.addListener(
-    () => configBox.put('themeMode', themeModeNotifier.value.name),
-  );
-
+  await Hive.openBox('configBox');
   await ScraperService.initRules();
+
+  if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
+    await NotificationService.init();
+    await NotificationService.requestPermission();
+
+    await Workmanager().initialize(callbackDispatcher);
+    await Workmanager().registerPeriodicTask(
+      'chapter-update-check',
+      updateCheckTask,
+      frequency: const Duration(hours: 1),
+      constraints: Constraints(networkType: NetworkType.connected),
+    );
+
+    
+    // await Workmanager().registerOneOffTask('chapter-update-test', updateCheckTask);   // For testing, uncomment.
+  }
+
   runApp(const MangaTrackerApp());
 }
 

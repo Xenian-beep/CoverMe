@@ -18,6 +18,8 @@ dependencies:
   cached_network_image: ^3.4.1
   cupertino_icons: ^1.0.8
   google_fonts: ^6.2.1
+  workmanager: ^0.10.10
+  flutter_local_notifications: ^23.0.1
 
 dev_dependencies:
   flutter_test:
