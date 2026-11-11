@@ -7,6 +7,7 @@ import 'models/series.dart';
 import 'screens/main_screen.dart';
 import 'services/notification_service.dart';
 import 'services/scraper_service.dart';
+import 'services/update_checker_service.dart';
 import 'theme/app_theme.dart';
 
 final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier(ThemeMode.system);
@@ -17,6 +18,12 @@ void main() async {
   Hive.registerAdapter(SeriesAdapter());
   await Hive.openBox<Series>('seriesBox');
   await Hive.openBox('configBox');
+
+  // Any add / edit / delete / favourite in the library refreshes every tab.
+  Hive.box<Series>('seriesBox').watch().listen((_) {
+    UpdateCheckerService.libraryChanged.value++;
+  });
+
   await ScraperService.initRules();
 
   if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
@@ -31,8 +38,9 @@ void main() async {
       constraints: Constraints(networkType: NetworkType.connected),
     );
 
-    
-    // await Workmanager().registerOneOffTask('chapter-update-test', updateCheckTask);   // For testing, uncomment.
+    // For testing, uncomment to run one background check right away
+    // instead of waiting for the interval:
+    // await Workmanager().registerOneOffTask('chapter-update-test', updateCheckTask);
   }
 
   runApp(const MangaTrackerApp());
