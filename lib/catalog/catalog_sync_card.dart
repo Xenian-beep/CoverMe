@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
 
+import 'catalog_enricher.dart';
+import 'catalog_entry.dart';
 import 'catalog_store.dart';
 import 'catalog_sync.dart';
 import 'taxonomy.dart';
 
-/// Temporary test panel: runs a sync, shows catalogue stats, and lets you
-/// try a title search. Drop it anywhere (e.g. top of the Discover screen)
-/// while the real Discover UI is being rebuilt.
 class CatalogSyncCard extends StatefulWidget {
   const CatalogSyncCard({super.key});
 
@@ -47,6 +46,27 @@ class _CatalogSyncCardState extends State<CatalogSyncCard> {
     });
   }
 
+  Future<void> _enrich() async {
+    setState(() {
+      _busy = true;
+      _result = '';
+    });
+    final r = await CatalogEnricher.instance.run(
+      limit: 40,
+      onProgress: (m) {
+        if (mounted) setState(() => _progress = m);
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _busy = false;
+      _progress = '';
+      _result = '${r.processed} looked at: MangaDex ${r.viaMangaDex}, '
+          'AniList ${r.viaAniList}, site pages ${r.viaSitePage}\n'
+          '${r.merged} duplicates merged, ${r.unmatched} unmatched';
+    });
+  }
+
   void _runSearch(String text) {
     final store = CatalogStore.instance;
     final ids = store.query(CatalogQuery(text: text));
@@ -82,11 +102,17 @@ class _CatalogSyncCardState extends State<CatalogSyncCard> {
                 Text(s.bySite.entries
                     .map((e) => '${e.key} ${e.value}')
                     .join(' · ')),
+                Text('waiting for enrichment: ${store.all.where((e) => e.enrichState == CatalogEntry.pending).length}'),
                 const SizedBox(height: 8),
                 Row(children: [
                   FilledButton(
                     onPressed: _busy ? null : _sync,
-                    child: Text(_busy ? 'Syncing…' : 'Sync now'),
+                    child: const Text('Sync'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: _busy ? null : _enrich,
+                    child: const Text('Enrich'),
                   ),
                   const SizedBox(width: 12),
                   Expanded(

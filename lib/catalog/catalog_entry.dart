@@ -1,4 +1,3 @@
-/// One place a series can be read: a site plus that site's URL for it.
 class CatalogSource {
   final String site;
   final String url;
@@ -31,10 +30,9 @@ class CatalogSource {
       );
 }
 
-/// One series in the app's own catalogue, merged from every source that
-/// carries it. Filters and search run on this, never on a site's raw data.
+ //Counts as One series in the app's own catalogue, merged from every source that carries it. Filters and search run on this, never on a site's raw data.
 class CatalogEntry {
-  /// enrichState values
+  // enrichState values
   static const int pending = 0; // never looked up
   static const int partial = 1; // some metadata found, more could be
   static const int done = 2; // genres + status + type all known
@@ -52,8 +50,7 @@ class CatalogEntry {
   String status; // '' | ongoing | completed | hiatus | cancelled
   List<CatalogSource> sources;
 
-  /// Which provider supplied each field: {'genres': 'mangadex', ...}.
-  /// A value set by 'user' is never overwritten.
+  // Which provider supplied each field: {'genres': 'mangadex', ...} A value set by 'user' is never overwritten.
   Map<String, String> provenance;
 
   String mangadexId;
@@ -92,7 +89,7 @@ class CatalogEntry {
         createdAt = createdAt ?? DateTime.now().millisecondsSinceEpoch,
         activityAt = activityAt ?? DateTime.now().millisecondsSinceEpoch;
 
-  /// Primary title plus every alternate name.
+  // Primary title plus every alternate name.
   List<String> get allTitles => [title, ...altTitles];
 
   bool get hasMetadata => genres.isNotEmpty && status.isNotEmpty;

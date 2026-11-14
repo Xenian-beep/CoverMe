@@ -5,37 +5,25 @@ import 'package:http/http.dart' as http;
 
 import '../models/scraped_manga.dart';
 import '../services/scraper_service.dart';
+import 'crawl_page.dart';
+import 'meta_providers.dart';
 
-class CrawlPage {
-  final List<ScrapedManga> items;
-  final int page;
+export 'crawl_page.dart';
 
-  /// 0 when the site doesn't report it.
-  final int totalPages;
-  final int totalResults;
-
-  const CrawlPage({
-    required this.items,
-    required this.page,
-    this.totalPages = 0,
-    this.totalResults = 0,
-  });
-}
-
-/// Reads one page of a site's browse list, using the "browse" and "listing"
-/// blocks from the gist. Two shapes are supported:
-///   mode "html"     - the URL returns the listing page itself (MangaNato)
-///   mode "jsonHtml" - the URL returns JSON whose [htmlField] holds the
-///                     card markup (Mgeko)
+// Reads one page of a site's browse list, using the "browse" and "listing"
+// blocks from the gist. Two shapes are supported:
+//   mode "html"     - the URL returns the listing page itself (MangaNato)
+//   mode "jsonHtml" - the URL returns JSON whose [htmlField] holds the
+//                     card markup (Mgeko)
 class SiteCrawler {
   static const Map<String, String> _headers = {
     'User-Agent': 'Mozilla/5.0',
     'Accept': 'text/html,application/json;q=0.9,*/*;q=0.8',
   };
 
-  /// [template] overrides the site's default browse URL, e.g. a facet URL
-  /// like ".../genre/{value}?page={page}". [vars] fills extra {placeholders}.
-  /// Returns null when the request fails or the site has no browse config.
+  // [template] overrides the site's default browse URL, e.g. a facet URL like ".../genre/{value}?page={page}". 
+  // [vars] fills extra {placeholders}.
+  // Returns null when the request fails or the site has no browse config.
   static Future<CrawlPage?> fetch(
     String site,
     int page, {
@@ -44,6 +32,9 @@ class SiteCrawler {
   }) async {
     final cfg = ScraperService.getSiteConfig(site);
     if (cfg == null) return null;
+    if (cfg['type'] == 'mangadex') {
+      return MangaDexMeta.fetchPage(site, page, cfg);
+    }
 
     final browse = cfg['browse'];
     final listing = cfg['listing'];

@@ -10,8 +10,7 @@ import 'taxonomy.dart';
 
 enum CatalogSort { recent, title, sources, added }
 
-/// Everything Discover can filter on. All sets hold canonical keys from
-/// [Taxonomy], never a site's raw wording.
+// Everything Discover can filter on. All sets hold canonical keys from Taxonomy, never a site's raw wording.
 class CatalogQuery {
   final String text;
   final Set<String> genres;
@@ -21,8 +20,7 @@ class CatalogQuery {
   final Set<String> statuses;
   final bool matchAllGenres;
 
-  /// When a genre/type/status filter is active, also let through entries
-  /// whose value is still unknown instead of hiding them.
+  
   final bool includeUnknown;
   final CatalogSort sort;
 
@@ -69,7 +67,7 @@ class CatalogQuery {
         sort: sort ?? this.sort,
       );
 
-  /// Stable string for "remember which page I was on for this search".
+  // Stable string for "remember which page I was on for this search".
   String get signature {
     List<String> s(Set<String> v) => v.toList()..sort();
     return [
@@ -119,11 +117,13 @@ class CatalogStore {
   final Map<String, CatalogEntry> _byId = {};
   final Map<String, String> _titleIdx = {}; // normalised title -> entry id
   final Map<String, String> _urlIdx = {}; // source url -> entry id
+  final Map<String, String> _mdIdx = {}; // MangaDex id -> entry id
+  final Map<int, String> _alIdx = {}; // AniList id -> entry id
   final Map<String, String> _searchKey = {}; // entry id -> searchable text
   final Set<String> _dirty = {};
   int _seq = 0;
 
-  /// Bumped after every flush so screens can refresh.
+  // Bumped after every flush so screens can refresh.
   final ValueNotifier<int> changes = ValueNotifier(0);
 
   bool get isReady => _box != null;
@@ -147,12 +147,11 @@ class CatalogStore {
         _byId[entry.id] = entry;
         _index(entry);
       } catch (_) {
-        // skip one corrupt record rather than losing the whole catalogue
+        // skips one corrupt record rather than losing the whole catalogue
       }
     }
   }
 
-  // ---------- small key/value store for crawl cursors etc. ----------
 
   String? meta(String key) => _meta?.get(key);
 
@@ -163,26 +162,22 @@ class CatalogStore {
   // ---------- indexing ----------
 
   void _index(CatalogEntry e) {
+    // Very short titles are too generic to treat as "the same series".
     for (final t in SeriesMatcher.normalizedTitles(e.allTitles)) {
-      if (t.isNotEmpty) _titleIdx[t] = e.id;
+      if (t.length >= 3) _titleIdx[t] = e.id;
     }
     for (final s in e.sources) {
       if (s.url.isNotEmpty) _urlIdx[s.url] = e.id;
     }
+    if (e.mangadexId.isNotEmpty) _mdIdx[e.mangadexId] = e.id;
+    if (e.anilistId != 0) _alIdx[e.anilistId] = e.id;
     _searchKey[e.id] =
         SeriesMatcher.normalizedTitles(e.allTitles).join(' ');
   }
 
   String _newId() =>
       'c${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${_seq++}';
-
-  // ---------- writing ----------
-
-  /// Finds the entry a scraped item belongs to (by source URL, then by any
-  /// normalised title) or creates a new one, then merges the item into it.
-  ///
-  /// [recencyRank] orders brand-new entries the way the site listed them:
-  /// 0 = top of the site's "latest" list, larger = further down.
+  // Finds the entry a scraped item belongs to (by source URL, then by any normalised title) or creates a new one, then merges the item into it.
   CatalogEntry upsertScraped(ScrapedManga m, {int recencyRank = 0}) {
     var entry = _findFor(m);
     final isNew = entry == null;
@@ -203,16 +198,31 @@ class CatalogStore {
     final byUrl = _urlIdx[m.sourceUrl];
     if (byUrl != null && _byId.containsKey(byUrl)) return _byId[byUrl];
 
+    final mdId = _mangadexIdOf(m.sourceUrl);
+    if (mdId.isNotEmpty) {
+      final id = _mdIdx[mdId];
+      if (id != null && _byId.containsKey(id)) return _byId[id];
+    }
+
     for (final t
         in SeriesMatcher.normalizedTitles([m.title, ...m.altTitles])) {
+      if (t.length < 3) continue;
       final id = _titleIdx[t];
       if (id != null && _byId.containsKey(id)) return _byId[id];
     }
     return null;
   }
 
+  static String _mangadexIdOf(String url) {
+    final m = RegExp(r'mangadex\.org/title/([0-9a-fA-F\-]{36})').firstMatch(url);
+    return m?.group(1) ?? '';
+  }
+
   void _mergeScraped(CatalogEntry e, ScrapedManga m) {
     if (e.title.isEmpty) e.title = m.title;
+
+    final mdId = _mangadexIdOf(m.sourceUrl);
+    if (mdId.isNotEmpty && e.mangadexId.isEmpty) e.mangadexId = mdId;
 
     final knownTitles = SeriesMatcher.normalizedTitles(e.allTitles).toSet();
     for (final t in [m.title, ...m.altTitles]) {
@@ -225,7 +235,7 @@ class CatalogStore {
       e.coverSite = m.sourceSite;
     }
 
-    e.description = _betterDescription(e.description, m.description);
+    e.description = betterDescription(e.description, m.description);
 
     final c = Taxonomy.classify(m.genres);
     e.genres.addAll(c.genres);
@@ -265,7 +275,7 @@ class CatalogStore {
 
   static bool _truncated(String d) => d.endsWith('…') || d.endsWith('...');
 
-  static String _betterDescription(String current, String candidate) {
+  static String betterDescription(String current, String candidate) {
     final cand = candidate
         .replaceAll(RegExp(r'<[^>]*>'), ' ')
         .replaceAll(RegExp(r'\s+'), ' ')
@@ -280,8 +290,7 @@ class CatalogStore {
     return current;
   }
 
-  /// Folds [drop] into [keep] (they turned out to be the same series) and
-  /// removes [drop] from the catalogue.
+  // Folds drop into keep (they turned out to be the same series) and removes drop from the catalogue.
   Future<void> merge(CatalogEntry keep, CatalogEntry drop) async {
     if (identical(keep, drop) || keep.id == drop.id) return;
 
@@ -301,7 +310,7 @@ class CatalogStore {
       keep.coverUrl = drop.coverUrl;
       keep.coverSite = drop.coverSite;
     }
-    keep.description = _betterDescription(keep.description, drop.description);
+    keep.description = betterDescription(keep.description, drop.description);
     if (keep.mangadexId.isEmpty) keep.mangadexId = drop.mangadexId;
     if (keep.anilistId == 0) keep.anilistId = drop.anilistId;
     if (drop.activityAt > keep.activityAt) keep.activityAt = drop.activityAt;
@@ -311,6 +320,8 @@ class CatalogStore {
     _searchKey.remove(drop.id);
     _titleIdx.removeWhere((_, id) => id == drop.id);
     _urlIdx.removeWhere((_, id) => id == drop.id);
+    _mdIdx.removeWhere((_, id) => id == drop.id);
+    _alIdx.removeWhere((_, id) => id == drop.id);
     _dirty.remove(drop.id);
     await _box?.delete(drop.id);
 
@@ -318,13 +329,39 @@ class CatalogStore {
     _dirty.add(keep.id);
   }
 
-  /// Marks an entry as changed so the next [flush] saves it.
+  // After an entry gains new alternate names or provider ids Returns how many were merged. 
+  Future<int> reconcile(CatalogEntry e) async {
+    final dups = <CatalogEntry>{};
+
+    for (final t in SeriesMatcher.normalizedTitles(e.allTitles)) {
+      if (t.length < 3) continue;
+      final id = _titleIdx[t];
+      if (id != null && id != e.id && _byId[id] != null) dups.add(_byId[id]!);
+    }
+    if (e.mangadexId.isNotEmpty) {
+      final id = _mdIdx[e.mangadexId];
+      if (id != null && id != e.id && _byId[id] != null) dups.add(_byId[id]!);
+    }
+    if (e.anilistId != 0) {
+      final id = _alIdx[e.anilistId];
+      if (id != null && id != e.id && _byId[id] != null) dups.add(_byId[id]!);
+    }
+
+    for (final d in dups) {
+      await merge(e, d);
+    }
+    _index(e);
+    _dirty.add(e.id);
+    return dups.length;
+  }
+
+  // Marks an entry as changed so the next [flush] saves it.
   void touch(CatalogEntry e) {
     _index(e);
     _dirty.add(e.id);
   }
 
-  /// Writes every changed entry to disk in one batch.
+  // Writes every changed entry to disk in one batch.
   Future<void> flush() async {
     if (_dirty.isEmpty || _box == null) return;
     final batch = <String, String>{
@@ -336,7 +373,7 @@ class CatalogStore {
     changes.value++;
   }
 
-  // ---------- reading ----------
+  
 
   CatalogStats stats() {
     var g = 0, s = 0, t = 0;
@@ -352,9 +389,7 @@ class CatalogStore {
     return CatalogStats(_byId.length, g, s, t, bySite);
   }
 
-  /// Runs a query and returns the matching ids in display order. Keep this
-  /// list as the "snapshot" for paging so pages don't shift while the
-  /// catalogue grows during a sync.
+  // Runs a query and returns the matching ids in display order as snapshot
   List<String> query(CatalogQuery q) {
     final tokens = SeriesMatcher.normalizeTitle(q.text)
         .split(' ')
@@ -425,10 +460,10 @@ class CatalogStore {
     return out.map((e) => e.id).toList();
   }
 
-  /// Slices one page out of a snapshot produced by [query].
+  // Slices one page out of a snapshot produced by [query].
   CatalogPage pageOf(List<String> ids, int page, {int size = 24}) {
     final pageCount = ids.isEmpty ? 1 : ((ids.length + size - 1) ~/ size);
-    final p = page.clamp(1, pageCount);
+    final p = page.clamp(1, pageCount).toInt();
     final start = (p - 1) * size;
     final end = (start + size) > ids.length ? ids.length : start + size;
     final items = <CatalogEntry>[

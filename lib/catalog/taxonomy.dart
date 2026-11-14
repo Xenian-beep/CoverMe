@@ -12,16 +12,17 @@ class Classified {
   const Classified(this.genres, this.tags, this.type);
 }
 
-
+// The app's own vocabulary. Every site's wording is mapped onto this before
+// anything is stored or filtered, so "Slice-of-Life", "slice of life" and
+//MangaDex's tag all end up as the same genre.
 class Taxonomy {
   Taxonomy._();
 
-  
   static const String url =
       'https://gist.githubusercontent.com/Xenian-beep/6845cd754318d18ee5351926dc604645/raw/taxonomy.json';
   static const String _cacheKey = 'cachedTaxonomy';
 
-  
+  // Canonical genres: normalised key -> display label.
   static const Map<String, String> genreLabels = {
     'action': 'Action',
     'adventure': 'Adventure',
@@ -151,7 +152,7 @@ class Taxonomy {
   }
 
   static String _cleanTag(String k) {
-    
+    // "cheat systems" -> "cheat system" so near-duplicates collapse.
     if (k.length > 4 && k.endsWith('s') && !k.endsWith('ss')) {
       return k.substring(0, k.length - 1);
     }
@@ -198,7 +199,7 @@ class Taxonomy {
     }
   }
 
-  
+  // MangaDex originalLanguage: ja / ko / zh / zh-hk ...
   static String typeFromLanguage(String? lang) {
     final l = (lang ?? '').toLowerCase();
     if (l == 'ja') return 'manga';
@@ -207,7 +208,8 @@ class Taxonomy {
     return '';
   }
 
-  /// Fetches taxonomy.json from the gist and layers it over the defaults.
+  // Fetches taxonomy.json from the gist and layers it over the defaults.
+  // Falls back to the last cached copy, then to the built-in defaults.
   static Future<void> loadOverrides() async {
     String? body;
     try {
@@ -257,7 +259,7 @@ class Taxonomy {
       }
       _noise = noise;
     } catch (_) {
-      
+      // bad JSON in the gist: keep whatever was active
     }
   }
 }
