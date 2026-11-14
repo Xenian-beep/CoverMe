@@ -34,14 +34,20 @@ class Series extends HiveObject {
   @HiveField(9, defaultValue: '')
   String sourceSite;
 
+  
   @HiveField(10, defaultValue: '')
   String altTitles;
 
+  
   @HiveField(11, defaultValue: '')
   String coverHash;
 
+  
   @HiveField(12, defaultValue: '')
   String mirrors;
+
+  @HiveField(13, defaultValue: '')
+  String description;
 
   Series({
     required this.title,
@@ -56,6 +62,7 @@ class Series extends HiveObject {
     this.altTitles = '',
     this.coverHash = '',
     this.mirrors = '',
+    this.description = '',
     DateTime? addedDate,
   }) : addedDate = addedDate ?? DateTime.now();
 
@@ -65,7 +72,7 @@ class Series extends HiveObject {
   List<String> get altTitleList =>
       altTitles.isEmpty ? [] : altTitles.split('\n');
 
-  /// Every known source: primary first, then mirrors. Each item is [site, url].
+  
   List<List<String>> get allSources {
     final out = <List<String>>[
       [sourceSite, sourceUrl],

@@ -112,7 +112,7 @@ class _AddSeriesScreenState extends State<AddSeriesScreen> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String>(
-              value: _category,
+              initialValue: _category,
               decoration: const InputDecoration(labelText: 'Category'),
               items: [
                 for (final c in _categories) DropdownMenuItem(value: c, child: Text(c)),
@@ -121,7 +121,7 @@ class _AddSeriesScreenState extends State<AddSeriesScreen> {
             ),
             const SizedBox(height: 12),
             DropdownButtonFormField<String?>(
-              value: supportedSites.contains(_sourceSite) ? _sourceSite : null,
+              initialValue: supportedSites.contains(_sourceSite) ? _sourceSite : null,
               decoration: const InputDecoration(
                 labelText: 'Auto-update source (optional)',
                 helperText: 'Pick a site to enable "Check for update"',

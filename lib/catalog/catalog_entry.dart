@@ -1,0 +1,156 @@
+/// One place a series can be read: a site plus that site's URL for it.
+class CatalogSource {
+  final String site;
+  final String url;
+  String latestChapter;
+  String coverUrl;
+  int seenAt;
+
+  CatalogSource({
+    required this.site,
+    required this.url,
+    this.latestChapter = '',
+    this.coverUrl = '',
+    int? seenAt,
+  }) : seenAt = seenAt ?? DateTime.now().millisecondsSinceEpoch;
+
+  Map<String, dynamic> toJson() => {
+        's': site,
+        'u': url,
+        'c': latestChapter,
+        'i': coverUrl,
+        't': seenAt,
+      };
+
+  factory CatalogSource.fromJson(Map<String, dynamic> j) => CatalogSource(
+        site: (j['s'] ?? '').toString(),
+        url: (j['u'] ?? '').toString(),
+        latestChapter: (j['c'] ?? '').toString(),
+        coverUrl: (j['i'] ?? '').toString(),
+        seenAt: (j['t'] as num?)?.toInt(),
+      );
+}
+
+/// One series in the app's own catalogue, merged from every source that
+/// carries it. Filters and search run on this, never on a site's raw data.
+class CatalogEntry {
+  /// enrichState values
+  static const int pending = 0; // never looked up
+  static const int partial = 1; // some metadata found, more could be
+  static const int done = 2; // genres + status + type all known
+  static const int unmatched = 3; // providers tried, nothing usable found
+
+  final String id;
+  String title;
+  List<String> altTitles;
+  String coverUrl;
+  String coverSite; // which site's referer the cover needs
+  String description;
+  Set<String> genres; // canonical genre keys
+  Set<String> tags; // cleaned free-form labels
+  String type; // '' | manga | manhwa | manhua
+  String status; // '' | ongoing | completed | hiatus | cancelled
+  List<CatalogSource> sources;
+
+  /// Which provider supplied each field: {'genres': 'mangadex', ...}.
+  /// A value set by 'user' is never overwritten.
+  Map<String, String> provenance;
+
+  String mangadexId;
+  int anilistId;
+  int enrichState;
+  int enrichTries;
+  int enrichedAt;
+  int createdAt;
+  int activityAt; // last time a source reported something new
+
+  CatalogEntry({
+    required this.id,
+    required this.title,
+    List<String>? altTitles,
+    this.coverUrl = '',
+    this.coverSite = '',
+    this.description = '',
+    Set<String>? genres,
+    Set<String>? tags,
+    this.type = '',
+    this.status = '',
+    List<CatalogSource>? sources,
+    Map<String, String>? provenance,
+    this.mangadexId = '',
+    this.anilistId = 0,
+    this.enrichState = pending,
+    this.enrichTries = 0,
+    this.enrichedAt = 0,
+    int? createdAt,
+    int? activityAt,
+  })  : altTitles = altTitles ?? [],
+        genres = genres ?? {},
+        tags = tags ?? {},
+        sources = sources ?? [],
+        provenance = provenance ?? {},
+        createdAt = createdAt ?? DateTime.now().millisecondsSinceEpoch,
+        activityAt = activityAt ?? DateTime.now().millisecondsSinceEpoch;
+
+  /// Primary title plus every alternate name.
+  List<String> get allTitles => [title, ...altTitles];
+
+  bool get hasMetadata => genres.isNotEmpty && status.isNotEmpty;
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'ti': title,
+        'al': altTitles,
+        'cv': coverUrl,
+        'cs': coverSite,
+        'de': description,
+        'ge': genres.toList(),
+        'tg': tags.toList(),
+        'ty': type,
+        'st': status,
+        'so': sources.map((s) => s.toJson()).toList(),
+        'pv': provenance,
+        'md': mangadexId,
+        'an': anilistId,
+        'es': enrichState,
+        'et': enrichTries,
+        'ea': enrichedAt,
+        'ca': createdAt,
+        'aa': activityAt,
+      };
+
+  factory CatalogEntry.fromJson(Map<String, dynamic> j) {
+    List<String> strings(dynamic v) =>
+        v is List ? v.map((e) => e.toString()).toList() : <String>[];
+
+    return CatalogEntry(
+      id: (j['id'] ?? '').toString(),
+      title: (j['ti'] ?? '').toString(),
+      altTitles: strings(j['al']),
+      coverUrl: (j['cv'] ?? '').toString(),
+      coverSite: (j['cs'] ?? '').toString(),
+      description: (j['de'] ?? '').toString(),
+      genres: strings(j['ge']).toSet(),
+      tags: strings(j['tg']).toSet(),
+      type: (j['ty'] ?? '').toString(),
+      status: (j['st'] ?? '').toString(),
+      sources: (j['so'] is List)
+          ? (j['so'] as List)
+              .whereType<Map>()
+              .map((m) => CatalogSource.fromJson(Map<String, dynamic>.from(m)))
+              .toList()
+          : <CatalogSource>[],
+      provenance: (j['pv'] is Map)
+          ? (j['pv'] as Map)
+              .map((k, v) => MapEntry(k.toString(), v.toString()))
+          : <String, String>{},
+      mangadexId: (j['md'] ?? '').toString(),
+      anilistId: (j['an'] as num?)?.toInt() ?? 0,
+      enrichState: (j['es'] as num?)?.toInt() ?? pending,
+      enrichTries: (j['et'] as num?)?.toInt() ?? 0,
+      enrichedAt: (j['ea'] as num?)?.toInt() ?? 0,
+      createdAt: (j['ca'] as num?)?.toInt(),
+      activityAt: (j['aa'] as num?)?.toInt(),
+    );
+  }
+}

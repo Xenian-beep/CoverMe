@@ -3,11 +3,13 @@ import 'package:url_launcher/url_launcher_string.dart';
 import '../models/discover_query.dart';
 import '../models/scraped_manga.dart';
 import '../models/series.dart';
+import '../services/library_service.dart';
 import '../services/mangadex_service.dart';
 import '../services/scraper_service.dart';
 import '../services/series_matcher.dart';
 import '../services/services_repository.dart';
 import '../services/update_checker_service.dart';
+import 'series_detail_screen.dart';
 
 const _typeOptions = ['manga', 'manhwa', 'manhua'];
 const _statusOptions = ['ongoing', 'hiatus', 'completed'];
@@ -33,7 +35,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   int _loadToken = 0;
   List<DiscoverEntry> _entries = [];
   List<String> _skipped = [];
-  Map<String, String> _genreLabels = {}; 
+  Map<String, String> _genreLabels = {}; // lowercase -> display label
   final Set<String> _fetchingRead = {};
   final Set<String> _adding = {};
 
@@ -169,6 +171,16 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
+  Future<void> _openDetail(DiscoverEntry e, Series? matched) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => SeriesDetailScreen(series: matched, entry: e),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
   Future<void> _read(DiscoverEntry e, ScrapedManga source, Series? matched) async {
     if (matched != null) {
       final url = matched.hasUpdate && source.chapterUrl.isNotEmpty
@@ -178,7 +190,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       return;
     }
 
-    
+    // Not in the library yet: start at chapter 1.
     final key = e.primary.sourceUrl;
     setState(() => _fetchingRead.add(key));
     final first = await ScraperService.fetchFirstChapterUrl(
@@ -239,62 +251,16 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     }
   }
 
-  String _categoryFor(String type) {
-    switch (type) {
-      case 'manhwa':
-        return 'Manhwa';
-      case 'manhua':
-        return 'Manhua';
-      default:
-        return 'Manga';
-    }
-  }
-
   Future<void> _add(DiscoverEntry e) async {
     final key = e.primary.sourceUrl;
     if (_adding.contains(key)) return;
     setState(() => _adding.add(key));
 
     try {
-      // Already have this series (maybe from another source)? Link it instead.
-      final existing = await SeriesMatcher.findInLibrary(e.sources, _repo.getAll());
-      if (existing != null) {
-        for (final s in e.sources) {
-          existing.addMirror(s.sourceSite, s.sourceUrl);
-        }
-        final names = <String>{...existing.altTitleList, ...e.allTitles}
-          ..remove(existing.title);
-        existing.altTitles = names.join('\n');
-        await existing.save();
-        _toast('Already in your library — linked this source to “${existing.title}”');
-        return;
-      }
-
-      final p = e.primary;
-      var raw = p.latestChapter;
-      if (raw.isEmpty) {
-        raw = await ScraperService.fetchLatestChapter(
-              url: p.sourceUrl,
-              sourceSite: p.sourceSite,
-            ) ??
-            '';
-      }
-
-      final series = Series(
-        title: e.title,
-        coverUrl: e.coverSource.coverUrl,
-        sourceUrl: p.sourceUrl,
-        category: _categoryFor(e.type),
-        lastKnownChapter: normalizeChapter(raw),
-        sourceSite: p.sourceSite,
-        altTitles: e.allTitles.where((t) => t != e.title).join('\n'),
-      );
-      for (final s in e.sources.skip(1)) {
-        series.addMirror(s.sourceSite, s.sourceUrl);
-      }
-
-      await _repo.addSeries(series);
-      _toast('${e.title} added to library');
+      final result = await LibraryService.addEntry(e);
+      _toast(result.linked
+          ? 'Already in your library — linked this source to “${result.series.title}”'
+          : '${e.title} added to library');
     } finally {
       if (mounted) setState(() => _adding.remove(key));
     }
@@ -346,6 +312,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
+  Widget _smallChip(String label) => Chip(
+        label: Text(label, style: const TextStyle(fontSize: 10)),
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      );
+
   Widget _buildCard(DiscoverEntry e, Series? matched) {
     final p = e.primary;
     final cover = e.coverSource;
@@ -363,164 +335,162 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(10),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: cover.coverUrl.isNotEmpty
-                  ? Image.network(
-                      cover.coverUrl,
-                      width: 64,
-                      height: 90,
-                      fit: BoxFit.cover,
-                      headers: cover.referer.isNotEmpty ? {'Referer': cover.referer} : null,
-                      errorBuilder: (_, __, ___) => placeholder(),
-                    )
-                  : placeholder(),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Text(
-                          e.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontWeight: FontWeight.w600),
-                        ),
-                      ),
-                      if (hasNew)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
-                          decoration: BoxDecoration(
-                            color: Theme.of(context).colorScheme.error,
-                            borderRadius: BorderRadius.circular(6),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: () => _openDetail(e, matched),
+        child: Padding(
+          padding: const EdgeInsets.all(10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              ClipRRect(
+                borderRadius: BorderRadius.circular(6),
+                child: cover.coverUrl.isNotEmpty
+                    ? Image.network(
+                        cover.coverUrl,
+                        width: 64,
+                        height: 90,
+                        fit: BoxFit.cover,
+                        headers: cover.referer.isNotEmpty ? {'Referer': cover.referer} : null,
+                        errorBuilder: (_, __, ___) => placeholder(),
+                      )
+                    : placeholder(),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            e.title,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontWeight: FontWeight.w600),
                           ),
-                          child: const Text(
-                            'NEW',
-                            style: TextStyle(
-                              color: Colors.white,
-                              fontSize: 9,
-                              fontWeight: FontWeight.bold,
+                        ),
+                        if (hasNew)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                            decoration: BoxDecoration(
+                              color: Theme.of(context).colorScheme.error,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            child: const Text(
+                              'NEW',
+                              style: TextStyle(
+                                color: Colors.white,
+                                fontSize: 9,
+                                fontWeight: FontWeight.bold,
+                              ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  Wrap(
-                    spacing: 6,
-                    children: [
-                      for (final n in siteNames) _smallChip(n),
-                      if (e.type.isNotEmpty) _smallChip(_titleCase(e.type)),
-                      if (e.status.isNotEmpty) _smallChip(_titleCase(e.status)),
-                      for (final g in e.genres.take(3)) _smallChip(g),
-                    ],
-                  ),
-                  if (description.isNotEmpty) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      description,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                      ],
                     ),
-                  ],
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: isFetching ? null : () => _read(e, p, matched),
-                        icon: isFetching
-                            ? const SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(strokeWidth: 2),
-                              )
-                            : const Icon(Icons.open_in_new, size: 16),
-                        label: Text(matched != null && !hasNew ? 'Continue' : 'Read'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          visualDensity: VisualDensity.compact,
-                        ),
+                    const SizedBox(height: 4),
+                    Wrap(
+                      spacing: 6,
+                      children: [
+                        for (final n in siteNames) _smallChip(n),
+                        if (e.type.isNotEmpty) _smallChip(_titleCase(e.type)),
+                        if (e.status.isNotEmpty) _smallChip(_titleCase(e.status)),
+                        for (final g in e.genres.take(3)) _smallChip(g),
+                      ],
+                    ),
+                    if (description.isNotEmpty) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        description,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                       ),
-                      if (e.sources.length > 1)
-                        PopupMenuButton<ScrapedManga>(
-                          tooltip: 'Read from another source',
-                          icon: const Icon(Icons.expand_more, size: 20),
-                          onSelected: (s) => _read(e, s, matched),
-                          itemBuilder: (_) => [
-                            for (final s in e.sources)
-                              PopupMenuItem(value: s, child: Text(_sourceLabel(e, s))),
-                          ],
-                        ),
-                      if (ScraperService.siteType(p.sourceSite) != 'mangadex')
-                        IconButton(
-                          icon: const Icon(Icons.playlist_play, size: 20),
-                          tooltip: 'Jump to chapter',
-                          onPressed: () => _showJumpToChapterDialog(p),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      if (matched == null)
-                        IconButton(
-                          icon: isAdding
+                    ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: isFetching ? null : () => _read(e, p, matched),
+                          icon: isFetching
                               ? const SizedBox(
-                                  width: 18,
-                                  height: 18,
+                                  width: 14,
+                                  height: 14,
                                   child: CircularProgressIndicator(strokeWidth: 2),
                                 )
-                              : const Icon(Icons.add_circle_outline),
-                          onPressed: isAdding ? null : () => _add(e),
-                          visualDensity: VisualDensity.compact,
-                        )
-                      else ...[
-                        IconButton(
-                          icon: Icon(
-                            matched.isFavourite ? Icons.favorite : Icons.favorite_border,
-                            color: matched.isFavourite ? Colors.redAccent : null,
-                            size: 20,
+                              : const Icon(Icons.open_in_new, size: 16),
+                          label: Text(matched != null && !hasNew ? 'Continue' : 'Read'),
+                          style: OutlinedButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            visualDensity: VisualDensity.compact,
                           ),
-                          onPressed: () {
-                            matched.isFavourite = !matched.isFavourite;
-                            matched.save();
-                          },
-                          visualDensity: VisualDensity.compact,
                         ),
-                        IconButton(
-                          icon: Icon(
-                            matched.isFollowing ? Icons.bookmark : Icons.bookmark_border,
-                            size: 20,
+                        if (e.sources.length > 1)
+                          PopupMenuButton<ScrapedManga>(
+                            tooltip: 'Read from another source',
+                            icon: const Icon(Icons.expand_more, size: 20),
+                            onSelected: (s) => _read(e, s, matched),
+                            itemBuilder: (_) => [
+                              for (final s in e.sources)
+                                PopupMenuItem(value: s, child: Text(_sourceLabel(e, s))),
+                            ],
                           ),
-                          onPressed: () {
-                            matched.isFollowing = !matched.isFollowing;
-                            matched.save();
-                          },
-                          visualDensity: VisualDensity.compact,
-                        ),
+                        if (ScraperService.siteType(p.sourceSite) != 'mangadex')
+                          IconButton(
+                            icon: const Icon(Icons.playlist_play, size: 20),
+                            tooltip: 'Jump to chapter',
+                            onPressed: () => _showJumpToChapterDialog(p),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        if (matched == null)
+                          IconButton(
+                            icon: isAdding
+                                ? const SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.add_circle_outline),
+                            onPressed: isAdding ? null : () => _add(e),
+                            visualDensity: VisualDensity.compact,
+                          )
+                        else ...[
+                          IconButton(
+                            icon: Icon(
+                              matched.isFavourite ? Icons.favorite : Icons.favorite_border,
+                              color: matched.isFavourite ? Colors.redAccent : null,
+                              size: 20,
+                            ),
+                            onPressed: () {
+                              matched.isFavourite = !matched.isFavourite;
+                              matched.save();
+                            },
+                            visualDensity: VisualDensity.compact,
+                          ),
+                          IconButton(
+                            icon: Icon(
+                              matched.isFollowing ? Icons.bookmark : Icons.bookmark_border,
+                              size: 20,
+                            ),
+                            onPressed: () {
+                              matched.isFollowing = !matched.isFollowing;
+                              matched.save();
+                            },
+                            visualDensity: VisualDensity.compact,
+                          ),
+                        ],
                       ],
-                    ],
-                  ),
-                ],
+                    ),
+                  ],
+                ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
   }
-
-  Widget _smallChip(String label) => Chip(
-        label: Text(label, style: const TextStyle(fontSize: 10)),
-        visualDensity: VisualDensity.compact,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      );
 
   @override
   Widget build(BuildContext context) {

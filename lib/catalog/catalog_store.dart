@@ -1,0 +1,440 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
+import 'package:hive/hive.dart';
+
+import '../models/scraped_manga.dart';
+import '../services/series_matcher.dart';
+import 'catalog_entry.dart';
+import 'taxonomy.dart';
+
+enum CatalogSort { recent, title, sources, added }
+
+/// Everything Discover can filter on. All sets hold canonical keys from
+/// [Taxonomy], never a site's raw wording.
+class CatalogQuery {
+  final String text;
+  final Set<String> genres;
+  final Set<String> excludeGenres;
+  final Set<String> tags;
+  final Set<String> types;
+  final Set<String> statuses;
+  final bool matchAllGenres;
+
+  /// When a genre/type/status filter is active, also let through entries
+  /// whose value is still unknown instead of hiding them.
+  final bool includeUnknown;
+  final CatalogSort sort;
+
+  const CatalogQuery({
+    this.text = '',
+    this.genres = const {},
+    this.excludeGenres = const {},
+    this.tags = const {},
+    this.types = const {},
+    this.statuses = const {},
+    this.matchAllGenres = false,
+    this.includeUnknown = false,
+    this.sort = CatalogSort.recent,
+  });
+
+  bool get hasFilters =>
+      text.trim().isNotEmpty ||
+      genres.isNotEmpty ||
+      excludeGenres.isNotEmpty ||
+      tags.isNotEmpty ||
+      types.isNotEmpty ||
+      statuses.isNotEmpty;
+
+  CatalogQuery copyWith({
+    String? text,
+    Set<String>? genres,
+    Set<String>? excludeGenres,
+    Set<String>? tags,
+    Set<String>? types,
+    Set<String>? statuses,
+    bool? matchAllGenres,
+    bool? includeUnknown,
+    CatalogSort? sort,
+  }) =>
+      CatalogQuery(
+        text: text ?? this.text,
+        genres: genres ?? this.genres,
+        excludeGenres: excludeGenres ?? this.excludeGenres,
+        tags: tags ?? this.tags,
+        types: types ?? this.types,
+        statuses: statuses ?? this.statuses,
+        matchAllGenres: matchAllGenres ?? this.matchAllGenres,
+        includeUnknown: includeUnknown ?? this.includeUnknown,
+        sort: sort ?? this.sort,
+      );
+
+  /// Stable string for "remember which page I was on for this search".
+  String get signature {
+    List<String> s(Set<String> v) => v.toList()..sort();
+    return [
+      text.trim().toLowerCase(),
+      s(genres).join(','),
+      s(excludeGenres).join(','),
+      s(tags).join(','),
+      s(types).join(','),
+      s(statuses).join(','),
+      matchAllGenres,
+      includeUnknown,
+      sort.name,
+    ].join('|');
+  }
+}
+
+class CatalogPage {
+  final List<CatalogEntry> items;
+  final int page; // 1-based
+  final int pageCount;
+  final int total;
+
+  const CatalogPage(this.items, this.page, this.pageCount, this.total);
+}
+
+class CatalogStats {
+  final int total;
+  final int withGenres;
+  final int withStatus;
+  final int withType;
+  final Map<String, int> bySite;
+
+  const CatalogStats(
+      this.total, this.withGenres, this.withStatus, this.withType, this.bySite);
+}
+
+class CatalogStore {
+  CatalogStore._();
+  static final CatalogStore instance = CatalogStore._();
+
+  static const String _boxName = 'catalogBox';
+  static const String _metaBoxName = 'catalogMeta';
+
+  Box<String>? _box;
+  Box<String>? _meta;
+
+  final Map<String, CatalogEntry> _byId = {};
+  final Map<String, String> _titleIdx = {}; // normalised title -> entry id
+  final Map<String, String> _urlIdx = {}; // source url -> entry id
+  final Map<String, String> _searchKey = {}; // entry id -> searchable text
+  final Set<String> _dirty = {};
+  int _seq = 0;
+
+  /// Bumped after every flush so screens can refresh.
+  final ValueNotifier<int> changes = ValueNotifier(0);
+
+  bool get isReady => _box != null;
+  int get length => _byId.length;
+  Iterable<CatalogEntry> get all => _byId.values;
+  CatalogEntry? get(String id) => _byId[id];
+
+  Future<void> init() async {
+    if (_box != null) return;
+    _box = await Hive.openBox<String>(_boxName);
+    _meta = await Hive.openBox<String>(_metaBoxName);
+
+    for (final key in _box!.keys) {
+      final raw = _box!.get(key);
+      if (raw == null) continue;
+      try {
+        final j = jsonDecode(raw);
+        if (j is! Map) continue;
+        final entry = CatalogEntry.fromJson(Map<String, dynamic>.from(j));
+        if (entry.id.isEmpty || entry.title.isEmpty) continue;
+        _byId[entry.id] = entry;
+        _index(entry);
+      } catch (_) {
+        // skip one corrupt record rather than losing the whole catalogue
+      }
+    }
+  }
+
+  // ---------- small key/value store for crawl cursors etc. ----------
+
+  String? meta(String key) => _meta?.get(key);
+
+  Future<void> setMeta(String key, String value) async {
+    await _meta?.put(key, value);
+  }
+
+  // ---------- indexing ----------
+
+  void _index(CatalogEntry e) {
+    for (final t in SeriesMatcher.normalizedTitles(e.allTitles)) {
+      if (t.isNotEmpty) _titleIdx[t] = e.id;
+    }
+    for (final s in e.sources) {
+      if (s.url.isNotEmpty) _urlIdx[s.url] = e.id;
+    }
+    _searchKey[e.id] =
+        SeriesMatcher.normalizedTitles(e.allTitles).join(' ');
+  }
+
+  String _newId() =>
+      'c${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${_seq++}';
+
+  // ---------- writing ----------
+
+  /// Finds the entry a scraped item belongs to (by source URL, then by any
+  /// normalised title) or creates a new one, then merges the item into it.
+  ///
+  /// [recencyRank] orders brand-new entries the way the site listed them:
+  /// 0 = top of the site's "latest" list, larger = further down.
+  CatalogEntry upsertScraped(ScrapedManga m, {int recencyRank = 0}) {
+    var entry = _findFor(m);
+    final isNew = entry == null;
+    entry ??= CatalogEntry(
+      id: _newId(),
+      title: m.title,
+      activityAt: DateTime.now().millisecondsSinceEpoch - recencyRank,
+    );
+    if (isNew) _byId[entry.id] = entry;
+
+    _mergeScraped(entry, m);
+    _index(entry);
+    _dirty.add(entry.id);
+    return entry;
+  }
+
+  CatalogEntry? _findFor(ScrapedManga m) {
+    final byUrl = _urlIdx[m.sourceUrl];
+    if (byUrl != null && _byId.containsKey(byUrl)) return _byId[byUrl];
+
+    for (final t
+        in SeriesMatcher.normalizedTitles([m.title, ...m.altTitles])) {
+      final id = _titleIdx[t];
+      if (id != null && _byId.containsKey(id)) return _byId[id];
+    }
+    return null;
+  }
+
+  void _mergeScraped(CatalogEntry e, ScrapedManga m) {
+    if (e.title.isEmpty) e.title = m.title;
+
+    final knownTitles = SeriesMatcher.normalizedTitles(e.allTitles).toSet();
+    for (final t in [m.title, ...m.altTitles]) {
+      final n = SeriesMatcher.normalizeTitle(t);
+      if (n.isNotEmpty && knownTitles.add(n)) e.altTitles.add(t.trim());
+    }
+
+    if (e.coverUrl.isEmpty && m.coverUrl.isNotEmpty) {
+      e.coverUrl = m.coverUrl;
+      e.coverSite = m.sourceSite;
+    }
+
+    e.description = _betterDescription(e.description, m.description);
+
+    final c = Taxonomy.classify(m.genres);
+    e.genres.addAll(c.genres);
+    e.tags.addAll(c.tags);
+    if (c.genres.isNotEmpty) e.provenance.putIfAbsent('genres', () => m.sourceSite);
+
+    final type = m.type.isNotEmpty ? Taxonomy.key(m.type) : c.type;
+    if (e.type.isEmpty && Taxonomy.typeWords.contains(type)) {
+      e.type = type;
+      e.provenance['type'] = m.sourceSite;
+    }
+
+    final status = Taxonomy.status(m.status);
+    if (e.status.isEmpty && status.isNotEmpty) {
+      e.status = status;
+      e.provenance['status'] = m.sourceSite;
+    }
+
+    final existing = e.sources.where((s) => s.url == m.sourceUrl);
+    if (existing.isEmpty) {
+      e.sources.add(CatalogSource(
+        site: m.sourceSite,
+        url: m.sourceUrl,
+        latestChapter: m.latestChapter,
+        coverUrl: m.coverUrl,
+      ));
+    } else {
+      final s = existing.first;
+      if (m.latestChapter.isNotEmpty && m.latestChapter != s.latestChapter) {
+        s.latestChapter = m.latestChapter;
+        e.activityAt = DateTime.now().millisecondsSinceEpoch;
+      }
+      if (s.coverUrl.isEmpty) s.coverUrl = m.coverUrl;
+      s.seenAt = DateTime.now().millisecondsSinceEpoch;
+    }
+  }
+
+  static bool _truncated(String d) => d.endsWith('…') || d.endsWith('...');
+
+  static String _betterDescription(String current, String candidate) {
+    final cand = candidate
+        .replaceAll(RegExp(r'<[^>]*>'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cand.isEmpty) return current;
+    if (current.isEmpty) return cand;
+
+    final curCut = _truncated(current);
+    final candCut = _truncated(cand);
+    if (curCut && !candCut) return cand;
+    if (curCut == candCut && cand.length > current.length) return cand;
+    return current;
+  }
+
+  /// Folds [drop] into [keep] (they turned out to be the same series) and
+  /// removes [drop] from the catalogue.
+  Future<void> merge(CatalogEntry keep, CatalogEntry drop) async {
+    if (identical(keep, drop) || keep.id == drop.id) return;
+
+    for (final t in drop.allTitles) {
+      final n = SeriesMatcher.normalizeTitle(t);
+      final known = SeriesMatcher.normalizedTitles(keep.allTitles).toSet();
+      if (n.isNotEmpty && !known.contains(n)) keep.altTitles.add(t);
+    }
+    for (final s in drop.sources) {
+      if (!keep.sources.any((k) => k.url == s.url)) keep.sources.add(s);
+    }
+    keep.genres.addAll(drop.genres);
+    keep.tags.addAll(drop.tags);
+    if (keep.type.isEmpty) keep.type = drop.type;
+    if (keep.status.isEmpty) keep.status = drop.status;
+    if (keep.coverUrl.isEmpty) {
+      keep.coverUrl = drop.coverUrl;
+      keep.coverSite = drop.coverSite;
+    }
+    keep.description = _betterDescription(keep.description, drop.description);
+    if (keep.mangadexId.isEmpty) keep.mangadexId = drop.mangadexId;
+    if (keep.anilistId == 0) keep.anilistId = drop.anilistId;
+    if (drop.activityAt > keep.activityAt) keep.activityAt = drop.activityAt;
+    if (drop.createdAt < keep.createdAt) keep.createdAt = drop.createdAt;
+
+    _byId.remove(drop.id);
+    _searchKey.remove(drop.id);
+    _titleIdx.removeWhere((_, id) => id == drop.id);
+    _urlIdx.removeWhere((_, id) => id == drop.id);
+    _dirty.remove(drop.id);
+    await _box?.delete(drop.id);
+
+    _index(keep);
+    _dirty.add(keep.id);
+  }
+
+  /// Marks an entry as changed so the next [flush] saves it.
+  void touch(CatalogEntry e) {
+    _index(e);
+    _dirty.add(e.id);
+  }
+
+  /// Writes every changed entry to disk in one batch.
+  Future<void> flush() async {
+    if (_dirty.isEmpty || _box == null) return;
+    final batch = <String, String>{
+      for (final id in _dirty)
+        if (_byId[id] != null) id: jsonEncode(_byId[id]!.toJson()),
+    };
+    _dirty.clear();
+    await _box!.putAll(batch);
+    changes.value++;
+  }
+
+  // ---------- reading ----------
+
+  CatalogStats stats() {
+    var g = 0, s = 0, t = 0;
+    final bySite = <String, int>{};
+    for (final e in _byId.values) {
+      if (e.genres.isNotEmpty) g++;
+      if (e.status.isNotEmpty) s++;
+      if (e.type.isNotEmpty) t++;
+      for (final src in e.sources) {
+        bySite[src.site] = (bySite[src.site] ?? 0) + 1;
+      }
+    }
+    return CatalogStats(_byId.length, g, s, t, bySite);
+  }
+
+  /// Runs a query and returns the matching ids in display order. Keep this
+  /// list as the "snapshot" for paging so pages don't shift while the
+  /// catalogue grows during a sync.
+  List<String> query(CatalogQuery q) {
+    final tokens = SeriesMatcher.normalizeTitle(q.text)
+        .split(' ')
+        .where((t) => t.isNotEmpty)
+        .toList();
+
+    final out = <CatalogEntry>[];
+    for (final e in _byId.values) {
+      if (tokens.isNotEmpty) {
+        final hay = _searchKey[e.id] ?? '';
+        if (!tokens.every(hay.contains)) continue;
+      }
+
+      if (q.types.isNotEmpty) {
+        final ok = e.type.isEmpty ? q.includeUnknown : q.types.contains(e.type);
+        if (!ok) continue;
+      }
+      if (q.statuses.isNotEmpty) {
+        final ok =
+            e.status.isEmpty ? q.includeUnknown : q.statuses.contains(e.status);
+        if (!ok) continue;
+      }
+      if (q.genres.isNotEmpty) {
+        if (e.genres.isEmpty) {
+          if (!q.includeUnknown) continue;
+        } else {
+          final ok = q.matchAllGenres
+              ? e.genres.containsAll(q.genres)
+              : e.genres.any(q.genres.contains);
+          if (!ok) continue;
+        }
+      }
+      if (q.excludeGenres.isNotEmpty && e.genres.any(q.excludeGenres.contains)) {
+        continue;
+      }
+      if (q.tags.isNotEmpty && !e.tags.containsAll(q.tags)) continue;
+
+      out.add(e);
+    }
+
+    int byTitle(CatalogEntry a, CatalogEntry b) =>
+        a.title.toLowerCase().compareTo(b.title.toLowerCase());
+
+    switch (q.sort) {
+      case CatalogSort.recent:
+        out.sort((a, b) {
+          final c = b.activityAt.compareTo(a.activityAt);
+          return c != 0 ? c : a.id.compareTo(b.id);
+        });
+      case CatalogSort.title:
+        out.sort((a, b) {
+          final c = byTitle(a, b);
+          return c != 0 ? c : a.id.compareTo(b.id);
+        });
+      case CatalogSort.sources:
+        out.sort((a, b) {
+          final c = b.sources.length.compareTo(a.sources.length);
+          if (c != 0) return c;
+          final d = b.activityAt.compareTo(a.activityAt);
+          return d != 0 ? d : a.id.compareTo(b.id);
+        });
+      case CatalogSort.added:
+        out.sort((a, b) {
+          final c = b.createdAt.compareTo(a.createdAt);
+          return c != 0 ? c : a.id.compareTo(b.id);
+        });
+    }
+    return out.map((e) => e.id).toList();
+  }
+
+  /// Slices one page out of a snapshot produced by [query].
+  CatalogPage pageOf(List<String> ids, int page, {int size = 24}) {
+    final pageCount = ids.isEmpty ? 1 : ((ids.length + size - 1) ~/ size);
+    final p = page.clamp(1, pageCount);
+    final start = (p - 1) * size;
+    final end = (start + size) > ids.length ? ids.length : start + size;
+    final items = <CatalogEntry>[
+      for (final id in ids.sublist(start, end))
+        if (_byId[id] != null) _byId[id]!,
+    ];
+    return CatalogPage(items, p, pageCount, ids.length);
+  }
+}

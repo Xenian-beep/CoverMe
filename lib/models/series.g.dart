@@ -26,6 +26,9 @@ class SeriesAdapter extends TypeAdapter<Series> {
       lastKnownChapter: fields[6] as String,
       lastReadChapter: fields[8] == null ? '' : fields[8] as String,
       sourceSite: fields[9] == null ? '' : fields[9] as String,
+      altTitles: fields[10] == null ? '' : fields[10] as String,
+      coverHash: fields[11] == null ? '' : fields[11] as String,
+      mirrors: fields[12] == null ? '' : fields[12] as String,
       addedDate: fields[7] as DateTime?,
     );
   }
@@ -33,7 +36,7 @@ class SeriesAdapter extends TypeAdapter<Series> {
   @override
   void write(BinaryWriter writer, Series obj) {
     writer
-      ..writeByte(10)
+      ..writeByte(13)
       ..writeByte(0)
       ..write(obj.title)
       ..writeByte(1)
@@ -53,7 +56,13 @@ class SeriesAdapter extends TypeAdapter<Series> {
       ..writeByte(8)
       ..write(obj.lastReadChapter)
       ..writeByte(9)
-      ..write(obj.sourceSite);
+      ..write(obj.sourceSite)
+      ..writeByte(10)
+      ..write(obj.altTitles)
+      ..writeByte(11)
+      ..write(obj.coverHash)
+      ..writeByte(12)
+      ..write(obj.mirrors);
   }
 
   @override

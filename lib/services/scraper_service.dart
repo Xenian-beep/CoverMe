@@ -29,6 +29,22 @@ class ScraperService {
     return l is List ? l.map((e) => e.toString()).toList() : ['en'];
   }
 
+  /// Headers for loading cover images from a site (hotlink protection).
+  /// Uses "imageReferer" from the config if present, else the site's own origin.
+  static Map<String, String> coverHeaders(String site) {
+    final cfg = _rulesCache?[site];
+    if (cfg == null || cfg['type'] == 'mangadex') return const {};
+
+    final base = (cfg['imageReferer'] ?? cfg['defaultListingUrl'])?.toString();
+    final uri = base == null ? null : Uri.tryParse(base);
+    if (uri == null || uri.host.isEmpty) return const {};
+
+    return {
+      'Referer': '${uri.scheme}://${uri.host}/',
+      'User-Agent': 'Mozilla/5.0',
+    };
+  }
+
   static Future<String?> fetchLatestChapter({
     required String url,
     required String sourceSite,
@@ -62,6 +78,19 @@ class ScraperService {
         if (href == null) return null;
         final match = RegExp(pattern).firstMatch(href);
         return match != null && match.groupCount >= 1 ? match.group(1) : null;
+      } else if (mode == 'cssHref') {
+        // First matching element's href run through hrefPattern. Used when the
+        // link text carries changing noise (e.g. "5 hours ago").
+        final pattern = rule['hrefPattern'] ?? r'chapter-([\w\-\.]+)';
+        final List<dynamic> selectors = rule['selectors'] ?? [];
+        for (final selector in selectors) {
+          final href =
+              document.querySelector(selector.toString())?.attributes['href'];
+          if (href == null) continue;
+          final match = RegExp(pattern).firstMatch(href);
+          if (match != null && match.groupCount >= 1) return match.group(1);
+        }
+        return null;
       } else {
         return _extractBySelector(document, rule);
       }
@@ -70,7 +99,7 @@ class ScraperService {
     }
   }
 
- 
+  /// Opens-at-chapter-1 link for a series page.
   static Future<String?> fetchFirstChapterUrl({
     required String seriesUrl,
     required String sourceSite,
@@ -104,7 +133,7 @@ class ScraperService {
     }
   }
 
-  
+  /// Best-effort chapter URL by pattern (not verified against the site).
   static String buildChapterUrl({
     required String seriesUrl,
     required String chapterInput,
@@ -149,6 +178,8 @@ class ScraperService {
     final String chapterLinkSelector = listingConfig['chapterLinkSelector'] ?? '';
     final String descriptionSelector = listingConfig['descriptionSelector'] ?? '';
     final String displayName = rule?['displayName'] ?? sourceSite;
+    final String titleAttribute =
+        (listingConfig['titleAttribute'] ?? '').toString();
 
     if (itemSelector.isEmpty || titleSelector.isEmpty) return [];
 
@@ -171,16 +202,22 @@ class ScraperService {
         final titleEl = item.querySelector(titleSelector);
         if (titleEl == null) continue;
 
-        final title = titleEl.text.trim();
-        final sourceUrl = titleEl.attributes['href'] ?? '';
-        if (title.isEmpty || sourceUrl.isEmpty) continue;
+        final title = (titleAttribute.isNotEmpty
+                    ? titleEl.attributes[titleAttribute]
+                    : null)
+                ?.trim() ??
+            titleEl.text.trim();
+        final rawSource = titleEl.attributes['href'] ?? '';
+        if (title.isEmpty || rawSource.isEmpty) continue;
+        final sourceUrl = uri.resolve(rawSource).toString();
 
         String coverUrl = '';
         if (coverSelector.isNotEmpty) {
           final coverEl = item.querySelector(coverSelector);
-          coverUrl = coverEl?.attributes['data-src'] ??
+          final rawCover = coverEl?.attributes['data-src'] ??
               coverEl?.attributes['src'] ??
               '';
+          if (rawCover.isNotEmpty) coverUrl = uri.resolve(rawCover).toString();
         }
 
         String latestChapter = '';
@@ -188,7 +225,10 @@ class ScraperService {
         if (chapterLinkSelector.isNotEmpty) {
           final chapterEl = item.querySelector(chapterLinkSelector);
           latestChapter = chapterEl?.text.trim() ?? '';
-          chapterUrl = chapterEl?.attributes['href'] ?? '';
+          final rawChapter = chapterEl?.attributes['href'] ?? '';
+          if (rawChapter.isNotEmpty) {
+            chapterUrl = uri.resolve(rawChapter).toString();
+          }
         }
 
         String description = '';
