@@ -30,7 +30,7 @@ class CatalogSource {
       );
 }
 
- //Counts as One series in the app's own catalogue, merged from every source that carries it. Filters and search run on this, never on a site's raw data.
+ //Counts as ONE series in the app's OWN catalogue, merged from every source that carries it. Filters and search run on THIS, never on a site's raw data.
 class CatalogEntry {
   // enrichState values
   static const int pending = 0; // never looked up

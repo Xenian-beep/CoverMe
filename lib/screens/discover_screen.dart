@@ -1,23 +1,72 @@
+import 'dart:async';
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
-import '../models/discover_query.dart';
+
+import '../catalog/catalog_enricher.dart';
+import '../catalog/catalog_entry.dart';
+import '../catalog/catalog_store.dart';
+import '../catalog/catalog_sync.dart';
+import '../catalog/taxonomy.dart';
 import '../models/scraped_manga.dart';
 import '../models/series.dart';
 import '../services/library_service.dart';
-import '../services/mangadex_service.dart';
 import '../services/scraper_service.dart';
 import '../services/series_matcher.dart';
 import '../services/services_repository.dart';
 import '../services/update_checker_service.dart';
 import 'series_detail_screen.dart';
 
+const _pageSize = 20;
 const _typeOptions = ['manga', 'manhwa', 'manhua'];
-const _statusOptions = ['ongoing', 'hiatus', 'completed'];
+const _statusOptions = ['ongoing', 'completed', 'hiatus'];
+const _sortLabels = {
+  CatalogSort.recent: 'Recently updated',
+  CatalogSort.title: 'Title A–Z',
+  CatalogSort.sources: 'Most sources',
+  CatalogSort.added: 'Newly added',
+};
 
 String _titleCase(String s) => s
     .split(' ')
     .map((w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
     .join(' ');
+
+String _siteName(String site) =>
+    (ScraperService.getSiteConfig(site)?['displayName'] ?? site).toString();
+
+// Bridges a catalogue entry to the model the (detail screen and library service) already understand. Sites with their own reader come first.
+DiscoverEntry _toDiscover(CatalogEntry e) {
+  final own = <CatalogSource>[];
+  final dex = <CatalogSource>[];
+  for (final s in e.sources) {
+    if (s.url.isEmpty) continue;
+    (ScraperService.siteType(s.site) == 'mangadex' ? dex : own).add(s);
+  }
+  final genres = e.genres.map(Taxonomy.genreLabel).toList();
+
+  return DiscoverEntry([
+    for (final s in [...own, ...dex])
+      ScrapedManga(
+        title: e.title,
+        coverUrl: s.coverUrl.isNotEmpty
+            ? s.coverUrl
+            : (s.site == e.coverSite ? e.coverUrl : ''),
+        sourceUrl: s.url,
+        chapterUrl: s.url,
+        latestChapter: s.latestChapter,
+        description: e.description,
+        sourceSite: s.site,
+        sourceDisplayName: _siteName(s.site),
+        altTitles: e.altTitles,
+        genres: genres,
+        status: e.status,
+        type: e.type,
+        referer: ScraperService.coverHeaders(s.site)['Referer'] ?? '',
+      ),
+  ]);
+}
 
 class DiscoverScreen extends StatefulWidget {
   const DiscoverScreen({super.key});
@@ -28,14 +77,19 @@ class DiscoverScreen extends StatefulWidget {
 
 class _DiscoverScreenState extends State<DiscoverScreen> {
   final _repo = SeriesRepository();
+  final _store = CatalogStore.instance;
   final _searchController = TextEditingController();
+  final _scroll = ScrollController();
 
-  DiscoverQuery _query = const DiscoverQuery();
-  bool _loading = true;
-  int _loadToken = 0;
-  List<DiscoverEntry> _entries = [];
-  List<String> _skipped = [];
-  Map<String, String> _genreLabels = {}; // lowercase -> display label
+  CatalogQuery _query = const CatalogQuery();
+  List<String> _ids = const []; // snapshot of the current search
+  int _page = 1;
+  final Map<String, int> _pageBySearch = {};
+
+  bool _syncing = false;
+  String _progress = '';
+  Timer? _debounce;
+
   final Set<String> _fetchingRead = {};
   final Set<String> _adding = {};
 
@@ -49,7 +103,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   @override
   void dispose() {
     UpdateCheckerService.libraryChanged.removeListener(_onLibraryChanged);
+    _debounce?.cancel();
     _searchController.dispose();
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -58,102 +114,189 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   }
 
   Future<void> _init() async {
-    await _loadGenreOptions();
-    await _load();
+    await _store.init();
+    if (!mounted) return;
+    final page = _restore();
+    _searchController.text = _query.text;
+    _applyQuery(_query, page: page);
+    if (_store.length == 0) _refreshCatalogue();
   }
 
-  Future<void> _loadGenreOptions() async {
-    final labels = <String, String>{};
-    var hasMangaDex = false;
+  // ---------- remembering where I was ----------
 
-    for (final site in ScraperService.supportedSites) {
-      if (ScraperService.siteType(site) == 'mangadex') {
-        hasMangaDex = true;
-        continue;
-      }
-      final genres = ScraperService.getSiteConfig(site)?['genres'];
-      if (genres is List) {
-        for (final slug in genres) {
-          final label = _titleCase(slug.toString().replaceAll('-', ' '));
-          labels[label.toLowerCase()] = label;
-        }
-      }
-    }
+  static Set<String> _set(dynamic v) =>
+      v is List ? v.map((e) => e.toString()).toSet() : <String>{};
 
-    if (hasMangaDex) {
-      final tags = await MangaDexService.loadTags();
-      for (final t in tags.values) {
-        labels[t.label.toLowerCase()] = t.label;
-      }
-    }
-
-    if (mounted) setState(() => _genreLabels = labels);
-  }
-
-  Future<({String name, List<ScrapedManga>? items})> _querySite(String site) async {
-    final cfg = ScraperService.getSiteConfig(site);
-    final name = (cfg?['displayName'] ?? site).toString();
-
-    if (ScraperService.siteType(site) == 'mangadex') {
-      final items = await MangaDexService.search(
-        siteKey: site,
-        displayName: name,
-        query: _query,
-        languages: ScraperService.siteLanguages(site),
+  // Restores the last search from disk. Returns the page it was on.
+  int _restore() {
+    final raw = _store.meta('discover');
+    if (raw == null) return 1;
+    try {
+      final j = jsonDecode(raw);
+      if (j is! Map) return 1;
+      _query = CatalogQuery(
+        text: (j['t'] ?? '').toString(),
+        genres: _set(j['g']),
+        excludeGenres: _set(j['x']),
+        types: _set(j['ty']),
+        statuses: _set(j['st']),
+        matchAllGenres: j['all'] == true,
+        includeUnknown: j['unk'] == true,
+        sort: CatalogSort.values.firstWhere(
+          (s) => s.name == j['sort'],
+          orElse: () => CatalogSort.recent,
+        ),
       );
-      return (name: name, items: items);
+      return (j['p'] as num?)?.toInt() ?? 1;
+    } catch (_) {
+      return 1;
     }
-
-    final url = ScraperService.listingUrlFor(site, _query);
-    if (url == null) return (name: name, items: null); // can't honor these filters
-
-    var items = await ScraperService.fetchListing(listingUrl: url, sourceSite: site);
-    final text = _query.text.trim().toLowerCase();
-    if (text.isNotEmpty) {
-      items = items.where((m) => m.title.toLowerCase().contains(text)).toList();
-    }
-    return (name: name, items: items);
   }
 
-  Future<void> _load() async {
-    final token = ++_loadToken;
-    setState(() => _loading = true);
+  void _save() {
+    final q = _query;
+    _store.setMeta(
+      'discover',
+      jsonEncode({
+        't': q.text,
+        'g': q.genres.toList(),
+        'x': q.excludeGenres.toList(),
+        'ty': q.types.toList(),
+        'st': q.statuses.toList(),
+        'all': q.matchAllGenres,
+        'unk': q.includeUnknown,
+        'sort': q.sort.name,
+        'p': _page,
+      }),
+    );
+  }
 
-    final results = await Future.wait(ScraperService.supportedSites.map(_querySite));
+  // ---------- searching and paging ----------
 
-    final collected = <ScrapedManga>[];
-    final skipped = <String>[];
-    for (final r in results) {
-      if (r.items == null) {
-        skipped.add(r.name);
-      } else {
-        collected.addAll(r.items!);
-      }
-    }
+  int get _pageCount =>
+      _ids.isEmpty ? 1 : ((_ids.length + _pageSize - 1) ~/ _pageSize);
 
-    final groups = await SeriesMatcher.groupDuplicates(collected);
-
-    if (!mounted || token != _loadToken) return; // a newer search replaced this one
+  // Going back to a search I left/ returns to the page I was on
+  void _applyQuery(CatalogQuery q, {int? page}) {
+    _pageBySearch[_query.signature] = _page;
+    final ids = _store.query(q);
+    final remembered = page ?? _pageBySearch[q.signature] ?? 1;
     setState(() {
-      _entries = groups.map(DiscoverEntry.new).toList();
-      _skipped = skipped;
-      _loading = false;
+      _query = q;
+      _ids = ids;
+      _page = remembered.clamp(1, _pageCount).toInt();
+    });
+    _save();
+    _enrichVisible();
+  }
+
+  void _goToPage(int p) {
+    final target = p.clamp(1, _pageCount).toInt();
+    if (target == _page) return;
+    setState(() => _page = target);
+    _pageBySearch[_query.signature] = target;
+    _save();
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    _enrichVisible();
+  }
+
+  List<CatalogEntry> get _pageItems =>
+      _store.pageOf(_ids, _page, size: _pageSize).items;
+
+  void _onSearchChanged(String text) {
+    _debounce?.cancel();
+    _debounce = Timer(const Duration(milliseconds: 300), () {
+      if (!mounted) return;
+      _applyQuery(_query.copyWith(text: text.trim()), page: 1);
     });
   }
 
-  void _setQuery(DiscoverQuery q) {
-    setState(() => _query = q);
-    _load();
-  }
-
   Future<void> _openFilters() async {
-    final result = await showModalBottomSheet<DiscoverQuery>(
+    final result = await showModalBottomSheet<CatalogQuery>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => _FilterSheet(initial: _query, genreLabels: _genreLabels),
+      builder: (_) => _FilterSheet(initial: _query),
     );
-    if (result != null) _setQuery(result);
+    if (result != null) _applyQuery(result, page: 1);
+  }
+
+  Future<void> _jumpDialog() async {
+    final controller = TextEditingController(text: '$_page');
+    final result = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Go to page'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          keyboardType: TextInputType.number,
+          decoration: InputDecoration(hintText: '1 – $_pageCount'),
+          onSubmitted: (v) => Navigator.pop(context, int.tryParse(v)),
+        ),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+            onPressed: () =>
+                Navigator.pop(context, int.tryParse(controller.text.trim())),
+            child: const Text('Go'),
+          ),
+        ],
+      ),
+    );
+    if (result != null) _goToPage(result);
+  }
+
+  // ---------- catalogue upkeep ----------
+
+  List<String> _pageIds() => _pageItems.map((e) => e.id).toList();
+
+  // Looks up genres/status/type for what's on screen, in the background.
+  void _enrichVisible() {
+    if (_syncing || CatalogEnricher.instance.running) return;
+    final ids = _pageIds();
+    final needs = ids.any(
+        (id) => _store.get(id)?.enrichState == CatalogEntry.pending);
+    if (!needs) return;
+
+    CatalogEnricher.instance
+        .run(limit: 20, siteLimit: 8, priorityIds: ids)
+        .then((_) {
+      if (mounted) setState(() {});
+    });
+  }
+
+  Future<void> _refreshCatalogue() async {
+    if (_syncing) return;
+    setState(() {
+      _syncing = true;
+      _progress = 'Starting…';
+    });
+
+    String? note;
+    try {
+      void progress(String m) {
+        if (mounted) setState(() => _progress = m);
+      }
+
+      final sync = await CatalogSync.instance.run(onProgress: progress);
+      await CatalogEnricher.instance
+          .run(limit: 40, priorityIds: _pageIds(), onProgress: progress);
+
+      note = '${sync.added} new · ${_store.length} in catalogue'
+          '${sync.failedSites.isEmpty ? '' : ' · no data from ${sync.failedSites.join(', ')}'}';
+    } finally {
+      if (mounted) {
+        setState(() {
+          _syncing = false;
+          _progress = '';
+        });
+        _applyQuery(_query, page: _page);
+        if (note != null) _toast(note);
+      }
+    }
   }
 
   // ---------- actions ----------
@@ -181,7 +324,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _read(DiscoverEntry e, ScrapedManga source, Series? matched) async {
+  Future<void> _read(
+      DiscoverEntry e, ScrapedManga source, Series? matched) async {
     if (matched != null) {
       final url = matched.hasUpdate && source.chapterUrl.isNotEmpty
           ? source.chapterUrl
@@ -234,7 +378,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ],
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
           FilledButton(
             onPressed: () => Navigator.pop(context, controller.text.trim()),
             child: const Text('Open'),
@@ -269,11 +415,34 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   // ---------- UI ----------
 
   String _sourceLabel(DiscoverEntry e, ScrapedManga s) {
-    final sameSite = e.sources.where((x) => x.sourceSite == s.sourceSite).length > 1;
+    final sameSite =
+        e.sources.where((x) => x.sourceSite == s.sourceSite).length > 1;
     return sameSite ? '${s.sourceDisplayName} — ${s.title}' : s.sourceDisplayName;
   }
 
+  Widget _smallChip(String label) => Chip(
+        label: Text(label, style: const TextStyle(fontSize: 10)),
+        visualDensity: VisualDensity.compact,
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      );
+
+  int get _activeCount =>
+      _query.genres.length +
+      _query.excludeGenres.length +
+      _query.types.length +
+      _query.statuses.length;
+
   Widget _buildActiveFilters() {
+    final scheme = Theme.of(context).colorScheme;
+    Widget chip(String label, VoidCallback onDelete, {bool exclude = false}) =>
+        InputChip(
+          label: Text(label),
+          avatar: exclude ? const Icon(Icons.block, size: 16) : null,
+          backgroundColor: exclude ? scheme.errorContainer : null,
+          visualDensity: VisualDensity.compact,
+          onDeleted: onDelete,
+        );
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
       child: Align(
@@ -283,28 +452,34 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           runSpacing: 0,
           children: [
             for (final g in _query.genres)
-              InputChip(
-                label: Text(_genreLabels[g] ?? _titleCase(g)),
-                visualDensity: VisualDensity.compact,
-                onDeleted: () => _setQuery(
-                  _query.copyWith(genres: {..._query.genres}..remove(g)),
-                ),
+              chip(
+                Taxonomy.genreLabel(g),
+                () => _applyQuery(
+                    _query.copyWith(genres: {..._query.genres}..remove(g)),
+                    page: 1),
+              ),
+            for (final g in _query.excludeGenres)
+              chip(
+                Taxonomy.genreLabel(g),
+                () => _applyQuery(
+                    _query.copyWith(
+                        excludeGenres: {..._query.excludeGenres}..remove(g)),
+                    page: 1),
+                exclude: true,
               ),
             for (final t in _query.types)
-              InputChip(
-                label: Text(_titleCase(t)),
-                visualDensity: VisualDensity.compact,
-                onDeleted: () => _setQuery(
-                  _query.copyWith(types: {..._query.types}..remove(t)),
-                ),
+              chip(
+                _titleCase(t),
+                () => _applyQuery(
+                    _query.copyWith(types: {..._query.types}..remove(t)),
+                    page: 1),
               ),
             for (final s in _query.statuses)
-              InputChip(
-                label: Text(_titleCase(s)),
-                visualDensity: VisualDensity.compact,
-                onDeleted: () => _setQuery(
-                  _query.copyWith(statuses: {..._query.statuses}..remove(s)),
-                ),
+              chip(
+                _titleCase(s),
+                () => _applyQuery(
+                    _query.copyWith(statuses: {..._query.statuses}..remove(s)),
+                    page: 1),
               ),
           ],
         ),
@@ -312,13 +487,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
-  Widget _smallChip(String label) => Chip(
-        label: Text(label, style: const TextStyle(fontSize: 10)),
-        visualDensity: VisualDensity.compact,
-        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-      );
-
-  Widget _buildCard(DiscoverEntry e, Series? matched) {
+  Widget _buildCard(CatalogEntry entry, Series? matched, DiscoverEntry e) {
     final p = e.primary;
     final cover = e.coverSource;
     final isFetching = _fetchingRead.contains(p.sourceUrl);
@@ -328,10 +497,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
     final siteNames = <String>[];
     for (final s in e.sources) {
-      if (!siteNames.contains(s.sourceDisplayName)) siteNames.add(s.sourceDisplayName);
+      if (!siteNames.contains(s.sourceDisplayName)) {
+        siteNames.add(s.sourceDisplayName);
+      }
     }
 
-    Widget placeholder() => Container(width: 64, height: 90, color: Colors.grey.shade300);
+    Widget placeholder() =>
+        Container(width: 64, height: 90, color: Colors.grey.shade300);
 
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
@@ -351,7 +523,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                         width: 64,
                         height: 90,
                         fit: BoxFit.cover,
-                        headers: cover.referer.isNotEmpty ? {'Referer': cover.referer} : null,
+                        headers: cover.referer.isNotEmpty
+                            ? {'Referer': cover.referer}
+                            : null,
                         errorBuilder: (_, __, ___) => placeholder(),
                       )
                     : placeholder(),
@@ -373,7 +547,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                         ),
                         if (hasNew)
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 5, vertical: 2),
                             decoration: BoxDecoration(
                               color: Theme.of(context).colorScheme.error,
                               borderRadius: BorderRadius.circular(6),
@@ -394,9 +569,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                       spacing: 6,
                       children: [
                         for (final n in siteNames) _smallChip(n),
-                        if (e.type.isNotEmpty) _smallChip(_titleCase(e.type)),
-                        if (e.status.isNotEmpty) _smallChip(_titleCase(e.status)),
-                        for (final g in e.genres.take(3)) _smallChip(g),
+                        if (entry.type.isNotEmpty)
+                          _smallChip(_titleCase(entry.type)),
+                        if (entry.status.isNotEmpty)
+                          _smallChip(_titleCase(entry.status)),
+                        for (final g in entry.genres.take(3))
+                          _smallChip(Taxonomy.genreLabel(g)),
                       ],
                     ),
                     if (description.isNotEmpty) ...[
@@ -405,22 +583,26 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                         description,
                         maxLines: 2,
                         overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                        style:
+                            TextStyle(fontSize: 12, color: Colors.grey.shade600),
                       ),
                     ],
                     const SizedBox(height: 8),
                     Row(
                       children: [
                         OutlinedButton.icon(
-                          onPressed: isFetching ? null : () => _read(e, p, matched),
+                          onPressed:
+                              isFetching ? null : () => _read(e, p, matched),
                           icon: isFetching
                               ? const SizedBox(
                                   width: 14,
                                   height: 14,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                      strokeWidth: 2),
                                 )
                               : const Icon(Icons.open_in_new, size: 16),
-                          label: Text(matched != null && !hasNew ? 'Continue' : 'Read'),
+                          label: Text(
+                              matched != null && !hasNew ? 'Continue' : 'Read'),
                           style: OutlinedButton.styleFrom(
                             padding: const EdgeInsets.symmetric(horizontal: 10),
                             visualDensity: VisualDensity.compact,
@@ -433,7 +615,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             onSelected: (s) => _read(e, s, matched),
                             itemBuilder: (_) => [
                               for (final s in e.sources)
-                                PopupMenuItem(value: s, child: Text(_sourceLabel(e, s))),
+                                PopupMenuItem(
+                                    value: s, child: Text(_sourceLabel(e, s))),
                             ],
                           ),
                         if (ScraperService.siteType(p.sourceSite) != 'mangadex')
@@ -449,7 +632,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                                 ? const SizedBox(
                                     width: 18,
                                     height: 18,
-                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                    child: CircularProgressIndicator(
+                                        strokeWidth: 2),
                                   )
                                 : const Icon(Icons.add_circle_outline),
                             onPressed: isAdding ? null : () => _add(e),
@@ -458,8 +642,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                         else ...[
                           IconButton(
                             icon: Icon(
-                              matched.isFavourite ? Icons.favorite : Icons.favorite_border,
-                              color: matched.isFavourite ? Colors.redAccent : null,
+                              matched.isFavourite
+                                  ? Icons.favorite
+                                  : Icons.favorite_border,
+                              color:
+                                  matched.isFavourite ? Colors.redAccent : null,
                               size: 20,
                             ),
                             onPressed: () {
@@ -470,7 +657,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                           ),
                           IconButton(
                             icon: Icon(
-                              matched.isFollowing ? Icons.bookmark : Icons.bookmark_border,
+                              matched.isFollowing
+                                  ? Icons.bookmark
+                                  : Icons.bookmark_border,
                               size: 20,
                             ),
                             onPressed: () {
@@ -492,19 +681,54 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 
+  Widget _buildBody() {
+    if (_ids.isEmpty) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            _syncing
+                ? 'Building the catalogue…'
+                : _store.length == 0
+                    ? 'The catalogue is empty. Tap refresh to build it.'
+                    : 'No series match these filters.',
+            textAlign: TextAlign.center,
+          ),
+        ),
+      );
+    }
+
+    final index = LibraryIndex(_repo.getAll());
+    final items = _pageItems.where((e) => e.sources.isNotEmpty).toList();
+
+    return RefreshIndicator(
+      onRefresh: _refreshCatalogue,
+      child: ListView.builder(
+        controller: _scroll,
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        itemCount: items.length,
+        itemBuilder: (context, i) {
+          final entry = items[i];
+          final e = _toDiscover(entry);
+          return KeyedSubtree(
+            key: ValueKey(entry.id),
+            child: _buildCard(entry, index.find(e.sources), e),
+          );
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final index = LibraryIndex(_repo.getAll());
-    final activeCount =
-        _query.genres.length + _query.types.length + _query.statuses.length;
-
     return Scaffold(
       appBar: AppBar(
         title: const Text('Discover'),
         actions: [
           Badge(
-            isLabelVisible: activeCount > 0,
-            label: Text('$activeCount'),
+            isLabelVisible: _activeCount > 0,
+            label: Text('$_activeCount'),
             child: IconButton(
               icon: const Icon(Icons.tune),
               tooltip: 'Filters',
@@ -513,8 +737,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ),
           IconButton(
             icon: const Icon(Icons.refresh),
-            tooltip: 'Refresh',
-            onPressed: _loading ? null : _load,
+            tooltip: 'Update catalogue',
+            onPressed: _syncing ? null : _refreshCatalogue,
           ),
         ],
       ),
@@ -526,7 +750,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               controller: _searchController,
               textInputAction: TextInputAction.search,
               decoration: InputDecoration(
-                hintText: 'Search titles...',
+                hintText: 'Search titles or alternate names...',
                 prefixIcon: const Icon(Icons.search),
                 isDense: true,
                 suffixIcon: _query.text.isNotEmpty
@@ -534,55 +758,136 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                         icon: const Icon(Icons.clear),
                         onPressed: () {
                           _searchController.clear();
-                          _setQuery(_query.copyWith(text: ''));
+                          _applyQuery(_query.copyWith(text: ''), page: 1);
                         },
                       )
                     : null,
               ),
-              onSubmitted: (v) => _setQuery(_query.copyWith(text: v.trim())),
+              onChanged: _onSearchChanged,
             ),
           ),
-          if (activeCount > 0) _buildActiveFilters(),
-          if (_skipped.isNotEmpty && !_loading)
+          if (_syncing) ...[
+            const LinearProgressIndicator(),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 4),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Text(_progress,
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
+              ),
+            ),
+          ],
+          if (_activeCount > 0) _buildActiveFilters(),
+          if (_ids.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  'Not included for these filters: ${_skipped.join(', ')}',
+                  '${_ids.length} series · page $_page of $_pageCount',
                   style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                 ),
               ),
             ),
-          Expanded(
-            child: _loading
-                ? const Center(child: CircularProgressIndicator())
-                : _entries.isEmpty
-                    ? const Center(child: Text('No manga found'))
-                    : RefreshIndicator(
-                        onRefresh: _load,
-                        child: ListView.builder(
-                          physics: const AlwaysScrollableScrollPhysics(),
-                          padding: const EdgeInsets.symmetric(horizontal: 12),
-                          itemCount: _entries.length,
-                          itemBuilder: (context, i) {
-                            final e = _entries[i];
-                            return _buildCard(e, index.find(e.sources));
-                          },
-                        ),
-                      ),
-          ),
+          Expanded(child: _buildBody()),
+          if (_pageCount > 1)
+            _PageBar(
+              page: _page,
+              pageCount: _pageCount,
+              onPage: _goToPage,
+              onJump: _jumpDialog,
+            ),
         ],
       ),
     );
   }
 }
+// Page bar:  ‹  1 … 4 [5] 6 … 54  ›
 
+class _PageBar extends StatelessWidget {
+  final int page;
+  final int pageCount;
+  final ValueChanged<int> onPage;
+  final VoidCallback onJump;
+
+  const _PageBar({
+    required this.page,
+    required this.pageCount,
+    required this.onPage,
+    required this.onJump,
+  });
+
+  List<int?> _window() {
+    if (pageCount <= 7) return [for (var i = 1; i <= pageCount; i++) i];
+    final wanted = <int>{1, pageCount, page - 1, page, page + 1}
+      ..removeWhere((p) => p < 1 || p > pageCount);
+    final sorted = wanted.toList()..sort();
+
+    final out = <int?>[];
+    for (var i = 0; i < sorted.length; i++) {
+      if (i > 0 && sorted[i] - sorted[i - 1] > 1) out.add(null);
+      out.add(sorted[i]);
+    }
+    return out;
+  }
+
+  Widget _cell(BuildContext context, int? p) {
+    final cs = Theme.of(context).colorScheme;
+    final selected = p == page;
+    return InkWell(
+      borderRadius: BorderRadius.circular(8),
+      onTap: p == null || selected ? onJump : () => onPage(p),
+      child: Container(
+        constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+        alignment: Alignment.center,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        decoration: BoxDecoration(
+          color: selected ? cs.primaryContainer : null,
+          borderRadius: BorderRadius.circular(8),
+        ),
+        child: Text(
+          p == null ? '…' : '$p',
+          style: TextStyle(
+            fontWeight: selected ? FontWeight.bold : FontWeight.normal,
+            color: selected ? cs.onPrimaryContainer : null,
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      elevation: 2,
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(vertical: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                icon: const Icon(Icons.chevron_left),
+                onPressed: page > 1 ? () => onPage(page - 1) : null,
+              ),
+              for (final p in _window()) _cell(context, p),
+              IconButton(
+                icon: const Icon(Icons.chevron_right),
+                onPressed: page < pageCount ? () => onPage(page + 1) : null,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+// Filter sheet: one tap- include it, 2 taps- exclude it.
 class _FilterSheet extends StatefulWidget {
-  final DiscoverQuery initial;
-  final Map<String, String> genreLabels;
-
-  const _FilterSheet({required this.initial, required this.genreLabels});
+  final CatalogQuery initial;
+  const _FilterSheet({required this.initial});
 
   @override
   State<_FilterSheet> createState() => _FilterSheetState();
@@ -590,124 +895,172 @@ class _FilterSheet extends StatefulWidget {
 
 class _FilterSheetState extends State<_FilterSheet> {
   late Set<String> _genres;
+  late Set<String> _exclude;
   late Set<String> _types;
   late Set<String> _statuses;
   late bool _matchAll;
+  late bool _unknown;
+  late CatalogSort _sort;
 
   @override
   void initState() {
     super.initState();
-    _genres = {...widget.initial.genres};
-    _types = {...widget.initial.types};
-    _statuses = {...widget.initial.statuses};
-    _matchAll = widget.initial.matchAllGenres;
+    final q = widget.initial;
+    _genres = {...q.genres};
+    _exclude = {...q.excludeGenres};
+    _types = {...q.types};
+    _statuses = {...q.statuses};
+    _matchAll = q.matchAllGenres;
+    _unknown = q.includeUnknown;
+    _sort = q.sort;
   }
 
-  void _toggle(Set<String> set, String value) {
-    setState(() {
-      if (!set.add(value)) set.remove(value);
-    });
-  }
+  void _toggle(Set<String> set, String value) => setState(() {
+        if (!set.remove(value)) set.add(value);
+      });
+
+  void _cycleGenre(String key) => setState(() {
+        if (_genres.contains(key)) {
+          _genres.remove(key);
+          _exclude.add(key);
+        } else if (_exclude.contains(key)) {
+          _exclude.remove(key);
+        } else {
+          _genres.add(key);
+        }
+      });
+
+  void _reset() => setState(() {
+        _genres.clear();
+        _exclude.clear();
+        _types.clear();
+        _statuses.clear();
+        _matchAll = false;
+        _unknown = false;
+        _sort = CatalogSort.recent;
+      });
+
+  Widget _section(String title) => Padding(
+        padding: const EdgeInsets.only(top: 14, bottom: 6),
+        child: Text(title, style: const TextStyle(fontWeight: FontWeight.w600)),
+      );
 
   @override
   Widget build(BuildContext context) {
-    final genreKeys = widget.genreLabels.keys.toList()..sort();
+    final scheme = Theme.of(context).colorScheme;
 
-    return SizedBox(
-      height: MediaQuery.of(context).size.height * 0.8,
-      child: Column(
-        children: [
-          Expanded(
-            child: ListView(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: SingleChildScrollView(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    _section('Sort by'),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final s in CatalogSort.values)
+                          ChoiceChip(
+                            label: Text(_sortLabels[s] ?? s.name),
+                            selected: _sort == s,
+                            onSelected: (_) => setState(() => _sort = s),
+                          ),
+                      ],
+                    ),
+                    _section('Type'),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final t in _typeOptions)
+                          FilterChip(
+                            label: Text(_titleCase(t)),
+                            selected: _types.contains(t),
+                            onSelected: (_) => _toggle(_types, t),
+                          ),
+                      ],
+                    ),
+                    _section('Status'),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final s in _statusOptions)
+                          FilterChip(
+                            label: Text(_titleCase(s)),
+                            selected: _statuses.contains(s),
+                            onSelected: (_) => _toggle(_statuses, s),
+                          ),
+                      ],
+                    ),
+                    _section('Genres  (tap to include, tap again to exclude)'),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final entry in Taxonomy.genreLabels.entries)
+                          FilterChip(
+                            label: Text(entry.value),
+                            avatar: _exclude.contains(entry.key)
+                                ? const Icon(Icons.block, size: 16)
+                                : null,
+                            selected: _genres.contains(entry.key) ||
+                                _exclude.contains(entry.key),
+                            selectedColor: _exclude.contains(entry.key)
+                                ? scheme.errorContainer
+                                : null,
+                            onSelected: (_) => _cycleGenre(entry.key),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    SegmentedButton<bool>(
+                      segments: const [
+                        ButtonSegment(value: false, label: Text('Any genre')),
+                        ButtonSegment(value: true, label: Text('All genres')),
+                      ],
+                      selected: {_matchAll},
+                      onSelectionChanged: (v) =>
+                          setState(() => _matchAll = v.first),
+                    ),
+                    SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      title: const Text('Include series with unknown details'),
+                      subtitle: const Text(
+                          'Show series whose genre, type or status isn\'t known yet'),
+                      value: _unknown,
+                      onChanged: (v) => setState(() => _unknown = v),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
               children: [
-                Text('Type', style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final t in _typeOptions)
-                      FilterChip(
-                        label: Text(_titleCase(t)),
-                        selected: _types.contains(t),
-                        onSelected: (_) => _toggle(_types, t),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Text('Status', style: Theme.of(context).textTheme.titleSmall),
-                const SizedBox(height: 8),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final s in _statusOptions)
-                      FilterChip(
-                        label: Text(_titleCase(s)),
-                        selected: _statuses.contains(s),
-                        onSelected: (_) => _toggle(_statuses, s),
-                      ),
-                  ],
-                ),
-                const SizedBox(height: 16),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text('Genres', style: Theme.of(context).textTheme.titleSmall),
+                TextButton(onPressed: _reset, child: const Text('Reset')),
+                const Spacer(),
+                FilledButton(
+                  onPressed: () => Navigator.pop(
+                    context,
+                    widget.initial.copyWith(
+                      genres: {..._genres},
+                      excludeGenres: {..._exclude},
+                      types: {..._types},
+                      statuses: {..._statuses},
+                      matchAllGenres: _matchAll,
+                      includeUnknown: _unknown,
+                      sort: _sort,
                     ),
-                    const Text('Match all'),
-                    Switch(
-                      value: _matchAll,
-                      onChanged: (v) => setState(() => _matchAll = v),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 4),
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    for (final key in genreKeys)
-                      FilterChip(
-                        label: Text(widget.genreLabels[key]!),
-                        selected: _genres.contains(key),
-                        onSelected: (_) => _toggle(_genres, key),
-                      ),
-                  ],
+                  ),
+                  child: const Text('Apply'),
                 ),
               ],
             ),
-          ),
-          SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: Row(
-                children: [
-                  TextButton(
-                    onPressed: () => Navigator.pop(
-                      context,
-                      DiscoverQuery(text: widget.initial.text),
-                    ),
-                    child: const Text('Reset'),
-                  ),
-                  const Spacer(),
-                  FilledButton(
-                    onPressed: () => Navigator.pop(
-                      context,
-                      DiscoverQuery(
-                        text: widget.initial.text,
-                        genres: _genres,
-                        matchAllGenres: _matchAll,
-                        types: _types,
-                        statuses: _statuses,
-                      ),
-                    ),
-                    child: const Text('Apply'),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }

@@ -14,7 +14,7 @@ class NotificationService {
     _ready = true;
   }
 
-  /// Android 13+ asks for notification permission at runtime.
+  // Android 13+ : asks for notification permission at runtime.
   static Future<void> requestPermission() async {
     await _plugin
         .resolvePlatformSpecificImplementation<

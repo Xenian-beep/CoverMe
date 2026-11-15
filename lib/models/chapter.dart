@@ -1,4 +1,3 @@
-/// One readable copy of a chapter: a specific language on a specific source.
 class ChapterVersion {
   final String rawNumber;
   final String title;
@@ -15,9 +14,9 @@ class ChapterVersion {
   });
 }
 
-/// All versions of one chapter number, across languages and sources.
+// All versions of one chapter number, across languages and sources.
 class ChapterGroup {
-  final String number; // normalized; '' = oneshot / extra
+  final String number; 
   String title;
   final List<ChapterVersion> versions = [];
 

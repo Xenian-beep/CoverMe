@@ -10,11 +10,10 @@ import 'meta_providers.dart';
 
 export 'crawl_page.dart';
 
-// Reads one page of a site's browse list, using the "browse" and "listing"
-// blocks from the gist. Two shapes are supported:
+// Reads one page of a site's browse list, ("browse" and "listing" blocks gist.) 
+//Two shapes are supported:
 //   mode "html"     - the URL returns the listing page itself (MangaNato)
-//   mode "jsonHtml" - the URL returns JSON whose [htmlField] holds the
-//                     card markup (Mgeko)
+//   mode "jsonHtml" - the URL returns JSON whose [htmlField] holds the card markup (Mgeko)
 class SiteCrawler {
   static const Map<String, String> _headers = {
     'User-Agent': 'Mozilla/5.0',
@@ -22,8 +21,7 @@ class SiteCrawler {
   };
 
   // [template] overrides the site's default browse URL, e.g. a facet URL like ".../genre/{value}?page={page}". 
-  // [vars] fills extra {placeholders}.
-  // Returns null when the request fails or the site has no browse config.
+  // [vars] fills extra {placeholders}. Returns null when the request fails or the site has no browse config.
   static Future<CrawlPage?> fetch(
     String site,
     int page, {

@@ -12,9 +12,7 @@ class Classified {
   const Classified(this.genres, this.tags, this.type);
 }
 
-// The app's own vocabulary. Every site's wording is mapped onto this before
-// anything is stored or filtered, so "Slice-of-Life", "slice of life" and
-//MangaDex's tag all end up as the same genre.
+// The app's own vocabulary. Every site's wording is mapped onto this before anything is stored or filtered, so "Slice-of-Life", "slice of life" and MangaDex's tag all end up as the same genre.
 class Taxonomy {
   Taxonomy._();
 

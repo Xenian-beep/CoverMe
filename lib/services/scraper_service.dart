@@ -20,7 +20,7 @@ class ScraperService {
     return rule == null ? null : Map<String, dynamic>.from(rule);
   }
 
-  /// "html" (scraped) or "mangadex" (API).
+  // "html" (scraped) or "mangadex" (API).
   static String siteType(String site) =>
       (_rulesCache?[site]?['type'] ?? 'html').toString();
 
@@ -29,8 +29,7 @@ class ScraperService {
     return l is List ? l.map((e) => e.toString()).toList() : ['en'];
   }
 
-  /// Headers for loading cover images from a site (hotlink protection).
-  /// Uses "imageReferer" from the config if present, else the site's own origin.
+  // Headers for loading cover images from a site (hotlink protection). Uses "imageReferer" from the config if present, else the site's own origin.
   static Map<String, String> coverHeaders(String site) {
     final cfg = _rulesCache?[site];
     if (cfg == null || cfg['type'] == 'mangadex') return const {};
@@ -99,7 +98,7 @@ class ScraperService {
     }
   }
 
-  /// Opens-at-chapter-1 link for a series page.
+  // Opens-at-chapter-1 link for a series page.
   static Future<String?> fetchFirstChapterUrl({
     required String seriesUrl,
     required String sourceSite,
@@ -133,7 +132,7 @@ class ScraperService {
     }
   }
 
-  /// Best-effort chapter URL by pattern (not verified against the site).
+  // Best-effort chapter URL by pattern (not verified against the site).
   static String buildChapterUrl({
     required String seriesUrl,
     required String chapterInput,
@@ -144,8 +143,7 @@ class ScraperService {
     return '$base/chapter-$chapterInput';
   }
 
-  /// Listing URL for a scraped site, or null when the site can't honor the query
-  /// (scraped sites can't combine genres or filter by type/status).
+  // Listing URL for a scraped site, or null when the site can't honor the query (scraped sites can't combine genres or filter by type/status).
   static String? listingUrlFor(String site, DiscoverQuery q) {
     final config = getSiteConfig(site);
     if (config == null) return null;

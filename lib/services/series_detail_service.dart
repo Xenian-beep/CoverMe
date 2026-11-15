@@ -115,7 +115,7 @@ class SeriesDetailService {
 
   // ---------- chapters ----------
 
-  /// Chapters from every source, grouped by chapter number (newest first).
+  // Chapters from every source, grouped by chapter number (newest first).
   static Future<List<ChapterGroup>> fetchChapters(
     List<({String site, String url})> sources,
   ) async {
@@ -177,8 +177,7 @@ class SeriesDetailService {
     return out;
   }
 
-  /// Config-driven JSON chapter endpoint for scraped sites (see the Gist
-  /// "chapters" block). Returns [] when a site has none configured.
+  // Config-driven JSON chapter endpoint for scraped sites (Gist "chapters" segment). Returns [] when a site has none configured.
   static Future<List<ChapterVersion>> _htmlChapters(String site, String seriesUrl) async {
     final cfg = ScraperService.getSiteConfig(site);
     final ch = cfg?['chapters'];
@@ -254,7 +253,7 @@ class SeriesDetailService {
       final key = normalizeChapter(v.rawNumber);
       final group = map.putIfAbsent(key, () => ChapterGroup(key));
 
-      // Several scanlation groups can upload the same chapter+language: keep one.
+      // Several scanlation groups can upload the same chapter+language: keeping one.
       final duplicate = group.versions.any(
         (x) => x.language == v.language && x.sourceName == v.sourceName,
       );

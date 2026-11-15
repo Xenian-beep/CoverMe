@@ -16,10 +16,10 @@ String _titleCase(String s) => s
     .join(' ');
 
 class SeriesDetailScreen extends StatefulWidget {
-  /// In the library (progress, favourite, follow...).
+  // In the library (progress, favourite, follow...).
   final Series? series;
 
-  /// A Discover result. If [series] is null this is a preview with "Add to library".
+  // A Discover result. If [series] is null this is a preview with "Add to library".
   final DiscoverEntry? entry;
 
   const SeriesDetailScreen({super.key, this.series, this.entry})
@@ -162,7 +162,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
     }
   }
 
-  /// Versions of a chapter to show: respects the language filter, preferred first.
+  //Which Versions of a chapter to show: respects the language filter preferred first.
   List<ChapterVersion> _versionsOf(ChapterGroup g) {
     final pref = SeriesDetailService.preferredLanguages();
     final list = g.versions

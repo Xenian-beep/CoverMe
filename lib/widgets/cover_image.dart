@@ -2,8 +2,7 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import '../services/scraper_service.dart';
 
-/// Cached cover art. Sends the site's Referer so hotlink-protected hosts
-/// don't reject the request.
+// Cached cover art. Sends the site's Referer so hotlink-protected hosts don't reject the request.
 class CoverImage extends StatelessWidget {
   final String url;
   final String sourceSite;

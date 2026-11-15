@@ -5,8 +5,7 @@ import 'notification_service.dart';
 import 'scraper_service.dart';
 import 'services_repository.dart';
 
-/// Turns "Chapter 5: Making Bread", "chapter-3-2" or "17" into
-/// "5", "3.2" and "17" so values from different sources compare equal.
+// Turns "Chapter 5: Making Bread", "chapter-3-2" or "17" into "5", "3.2" and "17" so values from different sources compare equal.
 String normalizeChapter(String raw) {
   var s = raw.toLowerCase().trim();
   s = s.split(':').first;
@@ -16,15 +15,14 @@ String normalizeChapter(String raw) {
 }
 
 class UpdateCheckerService {
-  /// Bumped after every refresh so screens can rebuild.
+  // Bumped after every refresh so screens can rebuild.
   static final ValueNotifier<int> libraryChanged = ValueNotifier(0);
   static final ValueNotifier<bool> isRefreshing = ValueNotifier(false);
 
   static bool _running = false;
   static DateTime? _lastRun;
 
-  /// Foreground check (app open / resume / pull-to-refresh).
-  /// Updates lastKnownChapter for every series that has an auto-update source.
+  // Foreground check (app open / resume / pull-to-refresh). Updates lastKnownChapter for every series that has an auto-update source.
   static Future<int> refreshAll({bool force = false}) async {
     if (_running) return 0;
     if (!force &&
@@ -43,7 +41,7 @@ class UpdateCheckerService {
           .where((s) => s.sourceSite.isNotEmpty)
           .toList();
 
-      // 4 at a time so we don't hammer the site.
+      // 4 at a time so I don't hammer the site and potentially get botted. :)
       for (var i = 0; i < targets.length; i += 4) {
         final chunk = targets.skip(i).take(4);
         final results = await Future.wait(chunk.map(_refreshOne));
@@ -59,7 +57,7 @@ class UpdateCheckerService {
     return updated;
   }
 
-  /// Returns true if a genuinely newer chapter was found.
+  // Returns true if a genuinely newer chapter was found.
   static Future<bool> _refreshOne(Series s) async {
     try {
       final raw = await ScraperService.fetchLatestChapter(
@@ -79,7 +77,7 @@ class UpdateCheckerService {
         s.lastKnownChapter = latest;
         changed = true;
       }
-      // Keep the "read" marker in the same format so hasUpdate compares like with like.
+      // Keeps the "read" marker in the same format so hasUpdate compares like with like.
       if (s.lastReadChapter.isNotEmpty && s.lastReadChapter != oldRead) {
         s.lastReadChapter = oldRead;
         changed = true;
@@ -92,8 +90,7 @@ class UpdateCheckerService {
     }
   }
 
-  /// Background check: notifies for followed/favourite series only.
-  /// Read-only on the series data; its own dedupe record lives in notifBox.
+  // Background check: notifies for followed/favourite series only.
   static Future<void> backgroundCheck(
     List<Series> all,
     Box notifBox,

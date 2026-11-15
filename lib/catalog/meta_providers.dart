@@ -13,7 +13,7 @@ import 'taxonomy.dart';
 
 //The enricher runs [labels] through [Taxonomy] before anything is stored.
 class MetaResult {
-  /// 'mangadex' | 'anilist' | 'site:<siteKey>'
+  // 'mangadex' | 'anilist' | 'site:<siteKey>'
   final String provider;
   final List<String> labels; // raw genre / theme / tag names
   final String type; // canonical or ''
@@ -35,8 +35,7 @@ class MetaResult {
   });
 }
 
-// True when any title in [a] equals any title in [b] after normalising.
-//Titles under 3 characters are ignored: too generic to prove anything.
+// True when any title in [a] equals any title in [b] after normalising.(Titles under 3 characters are ignored: too generic to prove anything.)
 bool sameSeries(Iterable<String> a, Iterable<String> b) {
   final left =
       SeriesMatcher.normalizedTitles(a).where((t) => t.length >= 3).toSet();
@@ -152,8 +151,7 @@ class MangaDexMeta {
     return null;
   }
 
-  // One page of MangaDex titles as catalogue input (100 per page, newest chapter first). 
-  //MangaDex only serves the first 10,000 results.
+  // One page of MangaDex titles as catalogue input (100 per page, newest chapter first). MangaDex only serves the first 10,000 results.
   static Future<CrawlPage?> fetchPage(
     String site,
     int page,
@@ -258,8 +256,7 @@ class AniListMeta {
     }
   }
 
-  // Looks up several entries per request (GraphQL aliases). Returns entry id -> result for the ones that matched. 
-  //Stops early if the API asks us to slow down; the remaining entries are retried next run.
+  // Looks up several entries per request (GraphQL aliases). Returns entry id -> result for the ones that matched.(Stops early if the API asks us to slow down; the remaining entries are retried next run.)
   static Future<Map<String, MetaResult>> lookupBatch(
     List<CatalogEntry> entries,
   ) async {
@@ -369,7 +366,7 @@ class AniListMeta {
   }
 }
 
-// The sites' own series pages (driven by the gist's "series" block)
+// The sites' own series pages (gist's "series" block)
 class SitePageMeta {
   static const Duration _gap = Duration(milliseconds: 800);
   static DateTime _last = DateTime.fromMillisecondsSinceEpoch(0);

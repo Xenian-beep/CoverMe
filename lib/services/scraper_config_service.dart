@@ -8,8 +8,7 @@ class ScraperConfigService {
 
   static const String _cacheKey = 'cachedRules';
 
-  /// The background isolate sets this to false so it never writes to a box
-  /// the main isolate has open.
+  // The background isolate sets this to false so it never writes to a box the main isolate has open.
   static bool writeCache = true;
 
   static Future<Map<String, dynamic>> loadRules() async {

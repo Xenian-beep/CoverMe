@@ -1,10 +1,7 @@
-// GENERATED CODE - DO NOT MODIFY BY HAND
-
 part of 'series.dart';
 
-// **************************************************************************
-// TypeAdapterGenerator
-// **************************************************************************
+
+// TypeAdapterGenerator- Somehow works
 
 class SeriesAdapter extends TypeAdapter<Series> {
   @override
