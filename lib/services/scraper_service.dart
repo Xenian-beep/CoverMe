@@ -115,8 +115,9 @@ class ScraperService {
       );
     }
 
+        final selector = (rule['firstChapterSelector'] ?? '').toString();
     final matchText = (rule['firstChapterMatchText'] ?? '').toString();
-    if (matchText.isEmpty) return null;
+    if (selector.isEmpty && matchText.isEmpty) return null;
 
     try {
       final response = await http.get(
@@ -126,7 +127,15 @@ class ScraperService {
       if (response.statusCode != 200) return null;
 
       final document = html_parser.parse(response.body);
-      return _findHrefByLinkText(document, matchText);
+
+      // A CSS selector wins when the gist has one; the href is resolved against the series URL.
+      if (selector.isNotEmpty) {
+        final href = document.querySelector(selector)?.attributes['href'];
+        if (href != null && href.isNotEmpty) {
+          return Uri.parse(seriesUrl).resolve(href).toString();
+        }
+      }
+      return matchText.isEmpty ? null : _findHrefByLinkText(document, matchText);
     } catch (_) {
       return null;
     }

@@ -10,7 +10,7 @@ import 'taxonomy.dart';
 
 enum CatalogSort { recent, title, sources, added }
 
-// Everything Discover can filter on. All sets hold canonical keys from Taxonomy, never a site's raw wording.
+// Everything Discover can filter on. All sets hold canonical keys from [Taxonomy], never a site's raw wording.
 class CatalogQuery {
   final String text;
   final Set<String> genres;
@@ -20,7 +20,7 @@ class CatalogQuery {
   final Set<String> statuses;
   final bool matchAllGenres;
 
-  
+  // When a genre/type/status filter is active, also let through entries whose value is still unknown instead of hiding them.
   final bool includeUnknown;
   final CatalogSort sort;
 
@@ -147,11 +147,12 @@ class CatalogStore {
         _byId[entry.id] = entry;
         _index(entry);
       } catch (_) {
-        // skips one corrupt record rather than losing the whole catalogue
+        // skip one corrupt record rather than losing the whole catalogue
       }
     }
   }
 
+  // ---------- small key/value store for crawl cursors etc. ----------
 
   String? meta(String key) => _meta?.get(key);
 
@@ -177,7 +178,12 @@ class CatalogStore {
 
   String _newId() =>
       'c${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${_seq++}';
+
+
+
   // Finds the entry a scraped item belongs to (by source URL, then by any normalised title) or creates a new one, then merges the item into it.
+
+  // [recencyRank] orders brand-new entries the way the site listed them: 0 = top of the site's "latest" list, larger = further down.
   CatalogEntry upsertScraped(ScrapedManga m, {int recencyRank = 0}) {
     var entry = _findFor(m);
     final isNew = entry == null;
@@ -290,7 +296,7 @@ class CatalogStore {
     return current;
   }
 
-  // Folds drop into keep (they turned out to be the same series) and removes drop from the catalogue.
+  // Folds [drop] into [keep] (they turned out to be the same series) and removes [drop] from the catalogue.
   Future<void> merge(CatalogEntry keep, CatalogEntry drop) async {
     if (identical(keep, drop) || keep.id == drop.id) return;
 
@@ -329,7 +335,7 @@ class CatalogStore {
     _dirty.add(keep.id);
   }
 
-  // After an entry gains new alternate names or provider ids Returns how many were merged. 
+  // After an entry gains new alternate names or provider ids, folds in any other entry that is now clearly the same series. Returns how many were merged. Call this BEFORE re-indexing the entry's new titles.
   Future<int> reconcile(CatalogEntry e) async {
     final dups = <CatalogEntry>{};
 
@@ -355,6 +361,28 @@ class CatalogStore {
     return dups.length;
   }
 
+  // Entries whose sources haven't been re-checked for a while: the ones on screen first, then whichever has waited longest.
+  List<CatalogEntry> dueForSourceCheck({
+    int limit = 3,
+    List<String> priorityIds = const [],
+  }) {
+    final out = <CatalogEntry>[];
+    final chosen = <String>{};
+
+    for (final id in priorityIds) {
+      final e = _byId[id];
+      if (e != null && e.sourcesDue && chosen.add(id)) out.add(e);
+      if (out.length >= limit) return out;
+    }
+
+    final rest = _byId.values
+        .where((e) => e.sourcesDue && !chosen.contains(e.id))
+        .toList()
+      ..sort((a, b) => a.sourcesCheckedAt.compareTo(b.sourcesCheckedAt));
+    out.addAll(rest.take(limit - out.length));
+    return out;
+  }
+
   // Marks an entry as changed so the next [flush] saves it.
   void touch(CatalogEntry e) {
     _index(e);
@@ -373,7 +401,7 @@ class CatalogStore {
     changes.value++;
   }
 
-  
+  // ---------- reading ----------
 
   CatalogStats stats() {
     var g = 0, s = 0, t = 0;
@@ -389,7 +417,7 @@ class CatalogStore {
     return CatalogStats(_byId.length, g, s, t, bySite);
   }
 
-  // Runs a query and returns the matching ids in display order as snapshot
+  // Runs a query and returns the matching ids in display order. Keep this list as the "snapshot" for paging so pages don't shift while the catalogue grows during a sync.
   List<String> query(CatalogQuery q) {
     final tokens = SeriesMatcher.normalizeTitle(q.text)
         .split(' ')

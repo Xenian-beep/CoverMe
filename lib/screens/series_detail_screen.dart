@@ -130,8 +130,8 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
     final pref = SeriesDetailService.preferredLanguages();
     final sortedLangs = langs.toList()
       ..sort((a, b) {
-        final ia = pref.indexOf(a) < 0 ? 999 : pref.indexOf(a);
-        final ib = pref.indexOf(b) < 0 ? 999 : pref.indexOf(b);
+        final ia = pref.contains(a) ? pref.indexOf(a) : 999;
+        final ib = pref.contains(b) ? pref.indexOf(b) : 999;
         return ia != ib ? ia.compareTo(ib) : a.compareTo(b);
       });
 
@@ -169,8 +169,8 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
         .where((v) => _langFilter == null || v.language == _langFilter)
         .toList();
     list.sort((a, b) {
-      final ia = pref.indexOf(a.language) < 0 ? 999 : pref.indexOf(a.language);
-      final ib = pref.indexOf(b.language) < 0 ? 999 : pref.indexOf(b.language);
+      final ia = pref.contains(a.language) ? pref.indexOf(a.language) : 999;
+      final ib = pref.contains(b.language) ? pref.indexOf(b.language) : 999;
       return ia != ib ? ia.compareTo(ib) : a.language.compareTo(b.language);
     });
     return list;

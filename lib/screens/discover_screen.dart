@@ -1,13 +1,13 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
-import '../catalog/catalog_enricher.dart';
 import '../catalog/catalog_entry.dart';
+import '../catalog/catalog_grower.dart';
 import '../catalog/catalog_store.dart';
-import '../catalog/catalog_sync.dart';
 import '../catalog/taxonomy.dart';
 import '../models/scraped_manga.dart';
 import '../models/series.dart';
@@ -16,6 +16,7 @@ import '../services/scraper_service.dart';
 import '../services/series_matcher.dart';
 import '../services/services_repository.dart';
 import '../services/update_checker_service.dart';
+import '../widgets/cover_image.dart';
 import 'series_detail_screen.dart';
 
 const _pageSize = 20;
@@ -86,9 +87,9 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   int _page = 1;
   final Map<String, int> _pageBySearch = {};
 
-  bool _syncing = false;
-  String _progress = '';
   Timer? _debounce;
+  Timer? _growTimer;
+  LibraryIndex? _libIndex; // rebuilt only when the library changes
 
   final Set<String> _fetchingRead = {};
   final Set<String> _adding = {};
@@ -97,20 +98,50 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void initState() {
     super.initState();
     UpdateCheckerService.libraryChanged.addListener(_onLibraryChanged);
+    _store.changes.addListener(_onCatalogChanged);
     _init();
   }
 
   @override
   void dispose() {
     UpdateCheckerService.libraryChanged.removeListener(_onLibraryChanged);
+    _store.changes.removeListener(_onCatalogChanged);
     _debounce?.cancel();
+    _growTimer?.cancel();
     _searchController.dispose();
     _scroll.dispose();
     super.dispose();
   }
 
   void _onLibraryChanged() {
+    _libIndex = null;
     if (mounted) setState(() {});
+  }
+
+  // New series arrive in the background: refresh the results at most every few seconds, and straight away when there is nothing on screen yet.
+  void _onCatalogChanged() {
+    if (!mounted) return;
+    if (_growTimer?.isActive ?? false) return;
+    final wait = _ids.isEmpty ? Duration.zero : const Duration(seconds: 3);
+    _growTimer = Timer(wait, () {
+      if (mounted) _refreshResults();
+    });
+  }
+
+  // Re-runs the current search on what the catalogue has now, keeping the page I'm on.
+  void _refreshResults() {
+    final ids = _store.query(_query);
+    if (listEquals(ids, _ids)) return;
+    setState(() {
+      _ids = ids;
+      _page = _page.clamp(1, _pageCount).toInt();
+    });
+    CatalogGrower.instance.setVisible(_pageIds());
+  }
+
+  Future<void> _refresh() async {
+    await CatalogGrower.instance.refreshNow();
+    if (mounted) _refreshResults();
   }
 
   Future<void> _init() async {
@@ -119,7 +150,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     final page = _restore();
     _searchController.text = _query.text;
     _applyQuery(_query, page: page);
-    if (_store.length == 0) _refreshCatalogue();
+    CatalogGrower.instance.start();
   }
 
   // ---------- remembering where I was ----------
@@ -187,7 +218,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       _page = remembered.clamp(1, _pageCount).toInt();
     });
     _save();
-    _enrichVisible();
+    CatalogGrower.instance.setVisible(_pageIds());
   }
 
   void _goToPage(int p) {
@@ -197,7 +228,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     _pageBySearch[_query.signature] = target;
     _save();
     if (_scroll.hasClients) _scroll.jumpTo(0);
-    _enrichVisible();
+    CatalogGrower.instance.setVisible(_pageIds());
   }
 
   List<CatalogEntry> get _pageItems =>
@@ -253,52 +284,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   List<String> _pageIds() => _pageItems.map((e) => e.id).toList();
 
-  // Looks up genres/status/type for what's on screen, in the background.
-  void _enrichVisible() {
-    if (_syncing || CatalogEnricher.instance.running) return;
-    final ids = _pageIds();
-    final needs = ids.any(
-        (id) => _store.get(id)?.enrichState == CatalogEntry.pending);
-    if (!needs) return;
-
-    CatalogEnricher.instance
-        .run(limit: 20, siteLimit: 8, priorityIds: ids)
-        .then((_) {
-      if (mounted) setState(() {});
-    });
-  }
-
-  Future<void> _refreshCatalogue() async {
-    if (_syncing) return;
-    setState(() {
-      _syncing = true;
-      _progress = 'Starting…';
-    });
-
-    String? note;
-    try {
-      void progress(String m) {
-        if (mounted) setState(() => _progress = m);
-      }
-
-      final sync = await CatalogSync.instance.run(onProgress: progress);
-      await CatalogEnricher.instance
-          .run(limit: 40, priorityIds: _pageIds(), onProgress: progress);
-
-      note = '${sync.added} new · ${_store.length} in catalogue'
-          '${sync.failedSites.isEmpty ? '' : ' · no data from ${sync.failedSites.join(', ')}'}';
-    } finally {
-      if (mounted) {
-        setState(() {
-          _syncing = false;
-          _progress = '';
-        });
-        _applyQuery(_query, page: _page);
-        if (note != null) _toast(note);
-      }
-    }
-  }
-
   // ---------- actions ----------
 
   void _toast(String message) {
@@ -321,7 +306,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         builder: (_) => SeriesDetailScreen(series: matched, entry: e),
       ),
     );
-    if (mounted) setState(() {});
+    if (mounted) {
+      _libIndex = null;
+      setState(() {});
+    }
   }
 
   Future<void> _read(
@@ -408,6 +396,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           ? 'Already in your library — linked this source to “${result.series.title}”'
           : '${e.title} added to library');
     } finally {
+      _libIndex = null;
       if (mounted) setState(() => _adding.remove(key));
     }
   }
@@ -502,9 +491,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       }
     }
 
-    Widget placeholder() =>
-        Container(width: 64, height: 90, color: Colors.grey.shade300);
-
     return Card(
       margin: const EdgeInsets.only(bottom: 10),
       clipBehavior: Clip.antiAlias,
@@ -515,20 +501,12 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: cover.coverUrl.isNotEmpty
-                    ? Image.network(
-                        cover.coverUrl,
-                        width: 64,
-                        height: 90,
-                        fit: BoxFit.cover,
-                        headers: cover.referer.isNotEmpty
-                            ? {'Referer': cover.referer}
-                            : null,
-                        errorBuilder: (_, __, ___) => placeholder(),
-                      )
-                    : placeholder(),
+              CoverImage(
+                url: cover.coverUrl,
+                sourceSite: cover.sourceSite,
+                width: 64,
+                height: 90,
+                radius: 6,
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -683,26 +661,29 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
 
   Widget _buildBody() {
     if (_ids.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            _syncing
-                ? 'Building the catalogue…'
-                : _store.length == 0
-                    ? 'The catalogue is empty. Tap refresh to build it.'
-                    : 'No series match these filters.',
-            textAlign: TextAlign.center,
+      return ValueListenableBuilder<String>(
+        valueListenable: CatalogGrower.instance.status,
+        builder: (context, status, _) => Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Text(
+              _store.length == 0
+                  ? (status.isNotEmpty
+                      ? 'Finding series…\nThe first ones show up in a few seconds.'
+                      : 'Nothing found yet. Tap refresh to try again.')
+                  : 'No series match these filters.',
+              textAlign: TextAlign.center,
+            ),
           ),
         ),
       );
     }
 
-    final index = LibraryIndex(_repo.getAll());
+    final index = _libIndex ??= LibraryIndex(_repo.getAll());
     final items = _pageItems.where((e) => e.sources.isNotEmpty).toList();
 
     return RefreshIndicator(
-      onRefresh: _refreshCatalogue,
+      onRefresh: _refresh,
       child: ListView.builder(
         controller: _scroll,
         physics: const AlwaysScrollableScrollPhysics(),
@@ -738,7 +719,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
           IconButton(
             icon: const Icon(Icons.refresh),
             tooltip: 'Update catalogue',
-            onPressed: _syncing ? null : _refreshCatalogue,
+            onPressed: _refresh,
           ),
         ],
       ),
@@ -766,27 +747,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
               onChanged: _onSearchChanged,
             ),
           ),
-          if (_syncing) ...[
-            const LinearProgressIndicator(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(_progress,
-                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600)),
-              ),
-            ),
-          ],
+          ValueListenableBuilder<String>(
+            valueListenable: CatalogGrower.instance.status,
+            builder: (context, status, _) => status.isEmpty
+                ? const SizedBox(height: 2)
+                : const LinearProgressIndicator(minHeight: 2),
+          ),
           if (_activeCount > 0) _buildActiveFilters(),
           if (_ids.isNotEmpty)
             Padding(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  '${_ids.length} series · page $_page of $_pageCount',
-                  style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
-                ),
+              child: Row(
+                children: [
+                  Text(
+                    '${_ids.length} series · page $_page of $_pageCount',
+                    style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
+                  ),
+                  const Spacer(),
+                  ValueListenableBuilder<String>(
+                    valueListenable: CatalogGrower.instance.status,
+                    builder: (context, status, _) => Text(
+                      status,
+                      style:
+                          TextStyle(fontSize: 11, color: Colors.grey.shade500),
+                    ),
+                  ),
+                ],
               ),
             ),
           Expanded(child: _buildBody()),
@@ -802,6 +788,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     );
   }
 }
+
 // Page bar:  ‹  1 … 4 [5] 6 … 54  ›
 
 class _PageBar extends StatelessWidget {
@@ -885,6 +872,7 @@ class _PageBar extends StatelessWidget {
 }
 
 // Filter sheet: one tap- include it, 2 taps- exclude it.
+
 class _FilterSheet extends StatefulWidget {
   final CatalogQuery initial;
   const _FilterSheet({required this.initial});

@@ -5,6 +5,7 @@ import '../models/chapter.dart';
 import 'mangadex_service.dart';
 import 'scraper_service.dart';
 import 'update_checker_service.dart' show normalizeChapter;
+import 'html_chapter_source.dart';
 
 class SeriesInfo {
   final String description;
@@ -182,6 +183,10 @@ class SeriesDetailService {
     final cfg = ScraperService.getSiteConfig(site);
     final ch = cfg?['chapters'];
     if (ch is! Map) return [];
+    
+    if (ch['mode'] == 'html') {
+      return HtmlChapterSource.fetch(site, seriesUrl, Map<String, dynamic>.from(ch));
+    }
 
     final template = ch['urlTemplate']?.toString();
     if (template == null || template.isEmpty) return [];

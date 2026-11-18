@@ -11,7 +11,7 @@ import 'catalog_entry.dart';
 import 'crawl_page.dart';
 import 'taxonomy.dart';
 
-//The enricher runs [labels] through [Taxonomy] before anything is stored.
+// What one provider knows about one series, in raw form. The enricher runs [labels] through [Taxonomy] before anything is stored.
 class MetaResult {
   // 'mangadex' | 'anilist' | 'site:<siteKey>'
   final String provider;
@@ -35,7 +35,8 @@ class MetaResult {
   });
 }
 
-// True when any title in [a] equals any title in [b] after normalising.(Titles under 3 characters are ignored: too generic to prove anything.)
+// True when any title in [a] equals any title in [b] after normalising.
+// Titles under 3 characters are ignored: too generic to prove anything.
 bool sameSeries(Iterable<String> a, Iterable<String> b) {
   final left =
       SeriesMatcher.normalizedTitles(a).where((t) => t.length >= 3).toSet();
@@ -50,7 +51,11 @@ String _stripHtml(String s) => s
     .replaceAll(RegExp(r'<[^>]*>'), ' ')
     .replaceAll(RegExp(r'\s+'), ' ')
     .trim();
+
+// ---------------------------------------------------------------------------
 // MangaDex
+// ---------------------------------------------------------------------------
+
 class MangaDexMeta {
   static const String _host = 'api.mangadex.org';
   static const Map<String, String> _headers = {
@@ -119,8 +124,8 @@ class MangaDexMeta {
     );
   }
 
-  // Looks the entry up by title (then by up to two alternate names) and accepts a hit only when a normalised title matches exactly.
-  static Future<MetaResult?> lookup(CatalogEntry e) async {
+  // Searches MangaDex by title (then by up to two alternate names) and returns the first result whose normalised title matches exactly.
+  static Future<Map?> _find(CatalogEntry e) async {
     final tries = <String>[
       e.title,
       ...e.altTitles.where((t) => t.trim().length >= 3).take(2),
@@ -134,6 +139,7 @@ class MangaDexMeta {
       final json = await _getJson(Uri.https(_host, '/manga', <String, dynamic>{
         'title': q,
         'limit': '5',
+        'includes[]': ['cover_art'],
         'contentRating[]': ['safe', 'suggestive', 'erotica'],
         'order[relevance]': 'desc',
       }));
@@ -145,10 +151,25 @@ class MangaDexMeta {
         final attrs = item['attributes'];
         final id = item['id']?.toString() ?? '';
         if (attrs is! Map || id.isEmpty) continue;
-        if (sameSeries(e.allTitles, _titles(attrs))) return _meta(id, attrs);
+        if (sameSeries(e.allTitles, _titles(attrs))) return item;
       }
     }
     return null;
+  }
+
+  static Future<MetaResult?> lookup(CatalogEntry e) async {
+    final item = await _find(e);
+    if (item == null) return null;
+    return _meta(item['id'].toString(), item['attributes'] as Map);
+  }
+
+  // The same search, returned as a source that can be added to the entry.
+  static Future<ScrapedManga?> findSource(String site, CatalogEntry e) async {
+    final item = await _find(e);
+    if (item == null) return null;
+    final cfg = ScraperService.getSiteConfig(site) ?? const <String, dynamic>{};
+    final displayName = (cfg['displayName'] ?? 'MangaDex').toString();
+    return _scraped(item, site, displayName);
   }
 
   // One page of MangaDex titles as catalogue input (100 per page, newest chapter first). MangaDex only serves the first 10,000 results.
@@ -231,12 +252,15 @@ class MangaDexMeta {
     );
   }
 }
+
 // AniList
+
 
 class AniListMeta {
   static const String _endpoint = 'https://graphql.anilist.co';
 
-
+  // Docs say 90 requests/minute but the API has advertised 30, so stay
+  // well under 30.
   static const Duration _gap = Duration(milliseconds: 2500);
   static DateTime _last = DateTime.fromMillisecondsSinceEpoch(0);
   static DateTime _blockedUntil = DateTime.fromMillisecondsSinceEpoch(0);
@@ -256,7 +280,7 @@ class AniListMeta {
     }
   }
 
-  // Looks up several entries per request (GraphQL aliases). Returns entry id -> result for the ones that matched.(Stops early if the API asks us to slow down; the remaining entries are retried next run.)
+  // Looks up several entries per request (GraphQL aliases). Returns entry id -> result for the ones that matched. Stops early if the API asks us to slow down; the remaining entries are retried next run.
   static Future<Map<String, MetaResult>> lookupBatch(
     List<CatalogEntry> entries,
   ) async {
@@ -366,7 +390,10 @@ class AniListMeta {
   }
 }
 
-// The sites' own series pages (gist's "series" block)
+
+// The sites' own series pages (driven by the gist's "series" block)
+
+
 class SitePageMeta {
   static const Duration _gap = Duration(milliseconds: 800);
   static DateTime _last = DateTime.fromMillisecondsSinceEpoch(0);
@@ -376,7 +403,7 @@ class SitePageMeta {
         return cfg != null && cfg['series'] is Map;
       });
 
-  /// One result per source whose site has a "series" block and answered.
+  // One result per source whose site has a "series" block and answered.
   static Future<List<MetaResult>> fetch(CatalogEntry e) async {
     final out = <MetaResult>[];
     for (final src in e.sources) {

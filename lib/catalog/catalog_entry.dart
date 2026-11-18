@@ -30,7 +30,7 @@ class CatalogSource {
       );
 }
 
- //Counts as ONE series in the app's OWN catalogue, merged from every source that carries it. Filters and search run on THIS, never on a site's raw data.
+// One series in the app's own catalogue, merged from every source that carries it. Filters and search run on this, never on a site's raw data.
 class CatalogEntry {
   // enrichState values
   static const int pending = 0; // never looked up
@@ -50,7 +50,8 @@ class CatalogEntry {
   String status; // '' | ongoing | completed | hiatus | cancelled
   List<CatalogSource> sources;
 
-  // Which provider supplied each field: {'genres': 'mangadex', ...} A value set by 'user' is never overwritten.
+  // Which provider supplied each field: {'genres': 'mangadex', ...}.
+  // A value set by 'user' is never overwritten.
   Map<String, String> provenance;
 
   String mangadexId;
@@ -60,6 +61,10 @@ class CatalogEntry {
   int enrichedAt;
   int createdAt;
   int activityAt; // last time a source reported something new
+
+  // When other sites were last searched for this series, and how many checks in a row found nothing new.
+  int sourcesCheckedAt;
+  int sourceMisses;
 
   CatalogEntry({
     required this.id,
@@ -81,18 +86,30 @@ class CatalogEntry {
     this.enrichedAt = 0,
     int? createdAt,
     int? activityAt,
+    int? sourcesCheckedAt,
+    this.sourceMisses = 0,
   })  : altTitles = altTitles ?? [],
         genres = genres ?? {},
         tags = tags ?? {},
         sources = sources ?? [],
         provenance = provenance ?? {},
         createdAt = createdAt ?? DateTime.now().millisecondsSinceEpoch,
-        activityAt = activityAt ?? DateTime.now().millisecondsSinceEpoch;
+        activityAt = activityAt ?? DateTime.now().millisecondsSinceEpoch,
+        sourcesCheckedAt =
+            sourcesCheckedAt ?? DateTime.now().millisecondsSinceEpoch;
 
   // Primary title plus every alternate name.
   List<String> get allTitles => [title, ...altTitles];
 
   bool get hasMetadata => genres.isNotEmpty && status.isNotEmpty;
+
+  // Wait 4 days after the first check, then 5, 6 and finally 7 while nothing new turns up.
+  Duration get recheckAfter =>
+      Duration(days: 4 + (sourceMisses > 3 ? 3 : sourceMisses));
+
+  bool get sourcesDue =>
+      DateTime.now().millisecondsSinceEpoch - sourcesCheckedAt >
+      recheckAfter.inMilliseconds;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -114,6 +131,8 @@ class CatalogEntry {
         'ea': enrichedAt,
         'ca': createdAt,
         'aa': activityAt,
+        'sc': sourcesCheckedAt,
+        'sm': sourceMisses,
       };
 
   factory CatalogEntry.fromJson(Map<String, dynamic> j) {
@@ -148,6 +167,9 @@ class CatalogEntry {
       enrichedAt: (j['ea'] as num?)?.toInt() ?? 0,
       createdAt: (j['ca'] as num?)?.toInt(),
       activityAt: (j['aa'] as num?)?.toInt(),
+      sourcesCheckedAt:
+          (j['sc'] as num?)?.toInt() ?? (j['ca'] as num?)?.toInt(),
+      sourceMisses: (j['sm'] as num?)?.toInt() ?? 0,
     );
   }
 }

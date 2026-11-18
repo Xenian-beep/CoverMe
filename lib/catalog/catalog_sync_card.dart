@@ -76,7 +76,7 @@ class _CatalogSyncCardState extends State<CatalogSyncCard> {
         '${ids.length} match',
         for (final e in page.items)
           '${e.title}  [${e.sources.map((s) => s.site).join('+')}]'
-              '${e.genres.isEmpty ? '' : '  ' + e.genres.map(Taxonomy.genreLabel).join(', ')}',
+              '${e.genres.isEmpty ? '' : '  ${e.genres.map(Taxonomy.genreLabel).join(', ')}'}',
       ];
     });
   }
@@ -86,7 +86,7 @@ class _CatalogSyncCardState extends State<CatalogSyncCard> {
     final store = CatalogStore.instance;
     return ValueListenableBuilder<int>(
       valueListenable: store.changes,
-      builder: (context, _, __) {
+      builder: (context, _, _) {
         final s = store.stats();
         return Card(
           margin: const EdgeInsets.all(12),

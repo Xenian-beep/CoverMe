@@ -1,7 +1,7 @@
 # Manga Tracker
 
 A personal Flutter app for tracking manga, manhwa and manhua across several source
-sites. It keeps my library, tells me when a followed series gets a new chapter,
+sites. It keeps your library, tells you when a followed series gets a new chapter,
 and has a Discover tab that merges every source into one searchable, filterable
 catalogue.
 
@@ -27,6 +27,8 @@ background update checks are Android-only.
   - filters: genres (include or exclude), type, status, sort order, and an option to
     include series whose details aren't known yet
   - results come in pages of 20 with a page bar; your search and page are remembered
+  - opens instantly from what is already stored, then keeps adding series in the
+    background while the app is open
   - Read, jump-to-chapter and add-to-library work from each card
 - **Rules live in a GitHub Gist**, so a broken selector can be fixed without releasing
   a new build.
@@ -75,6 +77,14 @@ three steps:
 3. **Query** (`catalog_store`) – search, filters, sorting and paging all run on the
    local catalogue, so every source is filtered the same way.
 
+While the app is open, `catalog_grower` keeps this going on its own: newest pages first,
+then one deeper page per site at a time, looking up details for the series on screen
+before the rest. It pauses when the app goes to the background.
+
+Each series also remembers when other sites were last searched for it. After 4 days (then
+5, 6 and up to 7 while nothing new turns up) the grower searches the sites that don't carry
+it yet and adds any new source it finds. Existing sources are never removed.
+
 Genres from every site are mapped onto one vocabulary (`taxonomy`). Unrecognised
 labels become free-form tags instead of being thrown away. Type and status follow a
 precedence order: your own value, then MangaDex, then AniList, then a site page, then
@@ -84,22 +94,23 @@ a listing card.
 
 Source sites are described in `scraper_rules.json` in a GitHub Gist. Current sources:
 
-| Site      |                How it is read                        |
-| ---       |                       ---                            |
-| MangaNato | HTML listing pages, JSON chapter endpoint            |
-| Mgeko     | JSON endpoint returning card HTML, HTML series pages |
-| MangaDex  | public API                                           |
+| Site | How it is read |
+| --- | --- |
+| MangaNato | HTML listing pages, JSON chapter endpoint |
+| Mgeko | JSON endpoint returning card HTML, HTML series pages |
+| MangaDex | public API |
 
 Main keys in a site's entry:
 
-| Key                           | Purpose                                                               |
-| ---                           | ---                                                                   |
-| `displayName`, `imageReferer` | label shown in the app, referer for cover images                      |
+| Key | Purpose |
+| --- | --- |
+| `displayName`, `imageReferer` | label shown in the app, referer for cover images |
 | `mode`, `selectors`, `matchText`, `hrefPattern` | how to read the latest chapter: `linkText`, `cssSelector` or `cssHref` |
-| `browse`   | URL template with `{page}`, plus `mode` (`html` or `jsonHtml`) and facet URLs            |
-| `listing`  | selectors for one card: item, title, cover, chapter link, description                    |
-| `series`   | selectors for a series page: title, alt titles, genres, status, description              |
-| `chapters` | JSON chapter endpoint for the detail screen |
+| `browse` | URL template with `{page}`, plus `mode` (`html` or `jsonHtml`), facet URLs and an optional `searchUrlTemplate` with `{query}` and `{page}` |
+| `listing` | selectors for one card: item, title, cover, chapter link, description |
+| `series` | selectors for a series page: title, alt titles, genres, status, description |
+| `chapters` | chapter list for the detail screen: a JSON endpoint, or `mode: html` with `itemSelector` and `hrefPattern` |
+| `firstChapterSelector` | link that opens chapter 1, used by Read in Discover |
 
 `mode: cssHref` reads the chapter number from a link's `href` with `hrefPattern`. Use
 it when the link text carries noise such as "5 hours ago".
@@ -137,14 +148,6 @@ don't arrive. Android decides exactly when periodic work runs, so expect delays.
   more than that stay as separate entries.
 - Selectors are tied to each site's markup. A layout change breaks that site until the
   gist is updated.
-- Mgeko chapter lists aren't shown on the detail screen yet, because the detail screen
-  only reads JSON chapter endpoints.
+- Mgeko's "Jump to chapter" builds a guessed link and may not exist. Open chapters from
+  the series detail list instead.
 - No background update checks on iOS.
-
-## Roadmap
-
-- Home screen redesign
-- Run enrichment in the background
-- HTML chapter lists, so mgeko chapters show on the detail screen
-- "Start reading" button support for mgeko via `firstChapterSelector`
-- Search other sites by title when MangaDex has no match

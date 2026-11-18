@@ -16,8 +16,9 @@ class Classified {
 class Taxonomy {
   Taxonomy._();
 
+  // Its own gist, separate from the scraper rules. No commit hash in the link, so edits go live. Optional: the app uses the built-in defaults below if this can't be loaded.
   static const String url =
-      'https://gist.githubusercontent.com/Xenian-beep/6845cd754318d18ee5351926dc604645/raw/taxonomy.json';
+      'https://gist.githubusercontent.com/Xenian-beep/1dd6d0b6a99219d7a8e6f68b92f9bcfe/raw/taxonomy.json';
   static const String _cacheKey = 'cachedTaxonomy';
 
   // Canonical genres: normalised key -> display label.
@@ -103,8 +104,7 @@ class Taxonomy {
   static Map<String, String> _genreAliases = {..._defaultGenreAliases};
   static Set<String> _noise = {..._defaultNoise};
 
-  // Lowercase, strip punctuation and apostrophes, collapse spaces.
-  // "Sci-Fi" -> "sci fi", "Boys' Love" -> "boys love".
+  // Lowercase, strip punctuation and apostrophes, collapse spaces. "Sci-Fi" -> "sci fi", "Boys' Love" -> "boys love".
   static String key(String raw) {
     var s = raw.toLowerCase();
     s = s.replaceAll(RegExp(r"['’‘`]"), '');
@@ -206,8 +206,7 @@ class Taxonomy {
     return '';
   }
 
-  // Fetches taxonomy.json from the gist and layers it over the defaults.
-  // Falls back to the last cached copy, then to the built-in defaults.
+  // Fetches taxonomy.json from the gist and layers it over the defaults. Falls back to the last cached copy, then to the built-in defaults.
   static Future<void> loadOverrides() async {
     String? body;
     try {

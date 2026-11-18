@@ -242,7 +242,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
                 itemCount: updated.length > 10 ? 10 : updated.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 10),
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
                 itemBuilder: (context, i) {
                   final s = updated[i];
                   return GestureDetector(
