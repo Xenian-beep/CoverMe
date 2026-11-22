@@ -9,9 +9,13 @@ class ScrapedManga {
   final String sourceDisplayName;
   final List<String> altTitles;
   final List<String> genres;
-  final String status; 
-  final String type; 
-  final String referer; 
+  final String status;
+  final String type;
+  final String referer;
+
+  // Rating on a 0-10 scale whatever the site uses; 0 means the site gives none.
+  final double rating;
+  final int ratingCount;
 
   const ScrapedManga({
     required this.title,
@@ -27,12 +31,13 @@ class ScrapedManga {
     this.status = '',
     this.type = '',
     this.referer = '',
+    this.rating = 0,
+    this.ratingCount = 0,
   });
 }
 
-
 class DiscoverEntry {
-  final List<ScrapedManga> sources; 
+  final List<ScrapedManga> sources;
 
   const DiscoverEntry(this.sources);
 
@@ -68,7 +73,15 @@ class DiscoverEntry {
   String get type =>
       sources.map((s) => s.type).firstWhere((v) => v.isNotEmpty, orElse: () => '');
 
-  
+  // Average of the ratings the sources report (0-10 scale), or 0 when none do.
+  double get rating {
+    final rated = sources.where((s) => s.rating > 0).toList();
+    if (rated.isEmpty) return 0;
+    return rated.fold<double>(0, (sum, s) => sum + s.rating) / rated.length;
+  }
+
+  int get ratedSourceCount => sources.where((s) => s.rating > 0).length;
+
   List<String> get allTitles {
     final out = <String>[title];
     for (final s in sources) {

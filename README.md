@@ -96,7 +96,6 @@ Source sites are described in `scraper_rules.json` in a GitHub Gist. Current sou
 
 | Site | How it is read |
 | --- | --- |
-| MangaNato | HTML listing pages, JSON chapter endpoint |
 | Mgeko | JSON endpoint returning card HTML, HTML series pages |
 | MangaDex | public API |
 
@@ -151,3 +150,4 @@ don't arrive. Android decides exactly when periodic work runs, so expect delays.
 - Mgeko's "Jump to chapter" builds a guessed link and may not exist. Open chapters from
   the series detail list instead.
 - No background update checks on iOS.
+

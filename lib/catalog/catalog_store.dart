@@ -10,7 +10,8 @@ import 'taxonomy.dart';
 
 enum CatalogSort { recent, title, sources, added }
 
-// Everything Discover can filter on. All sets hold canonical keys from [Taxonomy], never a site's raw wording.
+// Everything Discover can filter on. All sets hold canonical keys from
+// [Taxonomy], never a site's raw wording.
 class CatalogQuery {
   final String text;
   final Set<String> genres;
@@ -20,7 +21,8 @@ class CatalogQuery {
   final Set<String> statuses;
   final bool matchAllGenres;
 
-  // When a genre/type/status filter is active, also let through entries whose value is still unknown instead of hiding them.
+  // When a genre/type/status filter is active, also let through entries
+  // whose value is still unknown instead of hiding them.
   final bool includeUnknown;
   final CatalogSort sort;
 
@@ -111,6 +113,9 @@ class CatalogStore {
   static const String _boxName = 'catalogBox';
   static const String _metaBoxName = 'catalogMeta';
 
+  // Sites dropped from the gist. When the app starts, their sources are removed from the catalogue and series that were only on them are deleted.
+  static const List<String> retiredSites = ['manganato'];
+
   Box<String>? _box;
   Box<String>? _meta;
 
@@ -150,6 +155,46 @@ class CatalogStore {
         // skip one corrupt record rather than losing the whole catalogue
       }
     }
+
+    await _pruneRetired();
+  }
+
+  Future<void> _pruneRetired() async {
+    final retired = retiredSites.toSet();
+    final affected = _byId.values
+        .where((e) => e.sources.any((s) => retired.contains(s.site)))
+        .toList();
+
+    for (final e in affected) {
+      e.sources.removeWhere((s) => retired.contains(s.site));
+
+      if (e.sources.isEmpty) {
+        _byId.remove(e.id);
+        _searchKey.remove(e.id);
+        _titleIdx.removeWhere((_, id) => id == e.id);
+        _urlIdx.removeWhere((_, id) => id == e.id);
+        _mdIdx.removeWhere((_, id) => id == e.id);
+        _alIdx.removeWhere((_, id) => id == e.id);
+        await _box?.delete(e.id);
+        continue;
+      }
+
+      // The cover may have come from the dropped site: take another source's.
+      if (retired.contains(e.coverSite)) {
+        final withCover = e.sources.where((s) => s.coverUrl.isNotEmpty);
+        e.coverUrl = withCover.isEmpty ? '' : withCover.first.coverUrl;
+        e.coverSite = withCover.isEmpty ? '' : withCover.first.site;
+      }
+      _urlIdx.removeWhere((_, id) => id == e.id);
+      _index(e);
+      _dirty.add(e.id);
+    }
+
+    for (final site in retired) {
+      await _meta?.delete('cursor:$site');
+      await _meta?.delete('total:$site');
+    }
+    if (affected.isNotEmpty) await flush();
   }
 
   // ---------- small key/value store for crawl cursors etc. ----------
@@ -179,11 +224,13 @@ class CatalogStore {
   String _newId() =>
       'c${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}${_seq++}';
 
+  // ---------- writing ----------
 
-
-  // Finds the entry a scraped item belongs to (by source URL, then by any normalised title) or creates a new one, then merges the item into it.
-
-  // [recencyRank] orders brand-new entries the way the site listed them: 0 = top of the site's "latest" list, larger = further down.
+  // Finds the entry a scraped item belongs to (by source URL, then by any
+  // normalised title) or creates a new one, then merges the item into it.
+  //
+  // [recencyRank] orders brand-new entries the way the site listed them:
+  // 0 = top of the site's "latest" list, larger = further down.
   CatalogEntry upsertScraped(ScrapedManga m, {int recencyRank = 0}) {
     var entry = _findFor(m);
     final isNew = entry == null;
@@ -296,7 +343,8 @@ class CatalogStore {
     return current;
   }
 
-  // Folds [drop] into [keep] (they turned out to be the same series) and removes [drop] from the catalogue.
+  // Folds [drop] into [keep] (they turned out to be the same series) and
+  // removes [drop] from the catalogue.
   Future<void> merge(CatalogEntry keep, CatalogEntry drop) async {
     if (identical(keep, drop) || keep.id == drop.id) return;
 
@@ -335,7 +383,9 @@ class CatalogStore {
     _dirty.add(keep.id);
   }
 
-  // After an entry gains new alternate names or provider ids, folds in any other entry that is now clearly the same series. Returns how many were merged. Call this BEFORE re-indexing the entry's new titles.
+  // After an entry gains new alternate names or provider ids, folds in any
+  // other entry that is now clearly the same series. Returns how many were
+  // merged. Call this BEFORE re-indexing the entry's new titles.
   Future<int> reconcile(CatalogEntry e) async {
     final dups = <CatalogEntry>{};
 
@@ -417,7 +467,9 @@ class CatalogStore {
     return CatalogStats(_byId.length, g, s, t, bySite);
   }
 
-  // Runs a query and returns the matching ids in display order. Keep this list as the "snapshot" for paging so pages don't shift while the catalogue grows during a sync.
+  // Runs a query and returns the matching ids in display order. Keep this
+  // list as the "snapshot" for paging so pages don't shift while the
+  // catalogue grows during a sync.
   List<String> query(CatalogQuery q) {
     final tokens = SeriesMatcher.normalizeTitle(q.text)
         .split(' ')
