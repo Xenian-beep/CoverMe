@@ -14,13 +14,13 @@ class SyncResult {
       this.pagesFetched, this.itemsSeen, this.added, this.failedSites);
 }
 
-// Fills the catalogue from every site that has a "browse" block in the gist.
-//
-// Each run does two things per site:
-//   1. re-reads the first [freshPages] pages (newest updates, cheap), so new
-//      chapters and new series show up quickly;
-//   2. continues a "deep" crawl from where the last run stopped, reading up
-//      to [deepPages] more pages, so the catalogue grows over time.
+/// Fills the catalogue from every site that has a "browse" block in the gist.
+///
+/// Each run does two things per site:
+///   1. re-reads the first [freshPages] pages (newest updates, cheap), so new
+///      chapters and new series show up quickly;
+///   2. continues a "deep" crawl from where the last run stopped, reading up
+///      to [deepPages] more pages, so the catalogue grows over time.
 class CatalogSync {
   CatalogSync._();
   static final CatalogSync instance = CatalogSync._();
@@ -43,9 +43,7 @@ class CatalogSync {
 
     final sites = ScraperService.supportedSites.where((s) {
       final cfg = ScraperService.getSiteConfig(s);
-      return cfg != null &&
-          (cfg['type'] == 'mangadex' ||
-              (cfg['browse'] is Map && cfg['listing'] is Map));
+      return cfg != null && (cfg['type'] == 'mangadex' || cfg['browse'] is Map);
     }).toList();
 
     var pages = 0, seen = 0;
@@ -73,7 +71,7 @@ class CatalogSync {
     return SyncResult(pages, seen, store.length - before, failed);
   }
 
-  // Returns (pagesFetched, itemsSeen).
+  /// Returns (pagesFetched, itemsSeen).
   Future<(int, int)> _syncSite(
     String site,
     int freshPages,

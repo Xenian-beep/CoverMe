@@ -1,3 +1,4 @@
+// One place a series can be read: a site plus that site's URL for it.
 class CatalogSource {
   final String site;
   final String url;
@@ -5,11 +6,17 @@ class CatalogSource {
   String coverUrl;
   int seenAt;
 
+  // This site's rating on a 0-10 scale; 0 means the site gives none.
+  double rating;
+  int ratingCount;
+
   CatalogSource({
     required this.site,
     required this.url,
     this.latestChapter = '',
     this.coverUrl = '',
+    this.rating = 0,
+    this.ratingCount = 0,
     int? seenAt,
   }) : seenAt = seenAt ?? DateTime.now().millisecondsSinceEpoch;
 
@@ -19,6 +26,8 @@ class CatalogSource {
         'c': latestChapter,
         'i': coverUrl,
         't': seenAt,
+        'r': rating,
+        'rc': ratingCount,
       };
 
   factory CatalogSource.fromJson(Map<String, dynamic> j) => CatalogSource(
@@ -27,10 +36,13 @@ class CatalogSource {
         latestChapter: (j['c'] ?? '').toString(),
         coverUrl: (j['i'] ?? '').toString(),
         seenAt: (j['t'] as num?)?.toInt(),
+        rating: (j['r'] as num?)?.toDouble() ?? 0,
+        ratingCount: (j['rc'] as num?)?.toInt() ?? 0,
       );
 }
 
-// One series in the app's own catalogue, merged from every source that carries it. Filters and search run on this, never on a site's raw data.
+// One series in the app's own catalogue, merged from every source that
+// carries it. Filters and search run on this, never on a site's raw data.
 class CatalogEntry {
   // enrichState values
   static const int pending = 0; // never looked up
@@ -102,6 +114,15 @@ class CatalogEntry {
   List<String> get allTitles => [title, ...altTitles];
 
   bool get hasMetadata => genres.isNotEmpty && status.isNotEmpty;
+
+  // Average of the ratings the sources report (0-10 scale), or 0 when none do. Stars are this divided by 2.
+  double get rating {
+    final rated = sources.where((s) => s.rating > 0).toList();
+    if (rated.isEmpty) return 0;
+    return rated.fold<double>(0, (sum, s) => sum + s.rating) / rated.length;
+  }
+
+  int get ratedSourceCount => sources.where((s) => s.rating > 0).length;
 
   // Wait 4 days after the first check, then 5, 6 and finally 7 while nothing new turns up.
   Duration get recheckAfter =>

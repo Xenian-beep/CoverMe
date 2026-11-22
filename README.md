@@ -24,8 +24,9 @@ background update checks are Android-only.
   - duplicates and alternate names are merged into a single entry that lists all its
     sources
   - search matches any alternate title
-  - filters: genres (include or exclude), type, status, sort order, and an option to
-    include series whose details aren't known yet
+  - filters: genres (include or exclude), type, status, minimum star rating, sort order
+    (including top rated), and an option to include series whose details aren't known yet
+  - star ratings, averaged across every site that rates the series
   - results come in pages of 20 with a page bar; your search and page are remembered
   - opens instantly from what is already stored, then keeps adding series in the
     background while the app is open
@@ -96,6 +97,9 @@ Source sites are described in `scraper_rules.json` in a GitHub Gist. Current sou
 
 | Site | How it is read |
 | --- | --- |
+| Asura Scans | data inside an Astro page's island props, chapter links on the series page |
+| Lagoon Scans | HTML archive cards, chapter list on the series page |
+| Vortex Scans | HTML archive cards, chapter links on the series page |
 | Mgeko | JSON endpoint returning card HTML, HTML series pages |
 | MangaDex | public API |
 
@@ -105,14 +109,19 @@ Main keys in a site's entry:
 | --- | --- |
 | `displayName`, `imageReferer` | label shown in the app, referer for cover images |
 | `mode`, `selectors`, `matchText`, `hrefPattern` | how to read the latest chapter: `linkText`, `cssSelector` or `cssHref` |
-| `browse` | URL template with `{page}`, plus `mode` (`html` or `jsonHtml`), facet URLs and an optional `searchUrlTemplate` with `{query}` and `{page}` |
-| `listing` | selectors for one card: item, title, cover, chapter link, description |
+| `browse` | URL template with `{page}`, plus `mode` (`html`, `jsonHtml`, `astro` or `json`), facet URLs and an optional `searchUrlTemplate` with `{query}` and `{page}`. `astro` and `json` also take `listPath`, `totalPagesPath` and a `fields` map of paths such as `genres.*.name` |
+| `listing` | selectors for one card: item, title, cover, chapter link, description, `ratingSelector` and `ratingScale` |
 | `series` | selectors for a series page: title, alt titles, genres, status, description |
 | `chapters` | chapter list for the detail screen: a JSON endpoint, or `mode: html` with `itemSelector` and `hrefPattern` |
 | `firstChapterSelector` | link that opens chapter 1, used by Read in Discover |
 
 `mode: cssHref` reads the chapter number from a link's `href` with `hrefPattern`. Use
-it when the link text carries noise such as "5 hours ago".
+it when the link text carries noise such as "5 hours ago". Add `"pick": "max"` when
+the list isn't newest-first: the highest number among all matching links wins.
+
+Ratings: every site's score is put on a 0-10 scale (`ratingScale` says what the site's
+best score is, 5 for five-star sites). A series on several sites shows the average of
+the sites that rate it.
 
 An optional second gist, `taxonomy.json`, overrides genre aliases and ignored labels
 without shipping an update. The app falls back to its built-in aliases if it can't be
@@ -150,4 +159,3 @@ don't arrive. Android decides exactly when periodic work runs, so expect delays.
 - Mgeko's "Jump to chapter" builds a guessed link and may not exist. Open chapters from
   the series detail list instead.
 - No background update checks on iOS.
-

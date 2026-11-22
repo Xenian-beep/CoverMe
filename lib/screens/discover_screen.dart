@@ -17,16 +17,19 @@ import '../services/series_matcher.dart';
 import '../services/services_repository.dart';
 import '../services/update_checker_service.dart';
 import '../widgets/cover_image.dart';
+import '../widgets/star_rating.dart';
 import 'series_detail_screen.dart';
 
 const _pageSize = 20;
 const _typeOptions = ['manga', 'manhwa', 'manhua'];
 const _statusOptions = ['ongoing', 'completed', 'hiatus'];
+const _starOptions = [0.0, 3.0, 3.5, 4.0, 4.5];
 const _sortLabels = {
   CatalogSort.recent: 'Recently updated',
   CatalogSort.title: 'Title A–Z',
   CatalogSort.sources: 'Most sources',
   CatalogSort.added: 'Newly added',
+  CatalogSort.rating: 'Top rated',
 };
 
 String _titleCase(String s) => s
@@ -65,6 +68,8 @@ DiscoverEntry _toDiscover(CatalogEntry e) {
         status: e.status,
         type: e.type,
         referer: ScraperService.coverHeaders(s.site)['Referer'] ?? '',
+        rating: s.rating,
+        ratingCount: s.ratingCount,
       ),
   ]);
 }
@@ -173,6 +178,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         statuses: _set(j['st']),
         matchAllGenres: j['all'] == true,
         includeUnknown: j['unk'] == true,
+        minStars: (j['ms'] as num?)?.toDouble() ?? 0,
         sort: CatalogSort.values.firstWhere(
           (s) => s.name == j['sort'],
           orElse: () => CatalogSort.recent,
@@ -196,6 +202,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         'st': q.statuses.toList(),
         'all': q.matchAllGenres,
         'unk': q.includeUnknown,
+        'ms': q.minStars,
         'sort': q.sort.name,
         'p': _page,
       }),
@@ -419,7 +426,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       _query.genres.length +
       _query.excludeGenres.length +
       _query.types.length +
-      _query.statuses.length;
+      _query.statuses.length +
+      (_query.minStars > 0 ? 1 : 0);
 
   Widget _buildActiveFilters() {
     final scheme = Theme.of(context).colorScheme;
@@ -469,6 +477,11 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                 () => _applyQuery(
                     _query.copyWith(statuses: {..._query.statuses}..remove(s)),
                     page: 1),
+              ),
+            if (_query.minStars > 0)
+              chip(
+                '${_query.minStars}★ and up',
+                () => _applyQuery(_query.copyWith(minStars: 0), page: 1),
               ),
           ],
         ),
@@ -542,6 +555,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                           ),
                       ],
                     ),
+                    if (entry.rating > 0) ...[
+                      const SizedBox(height: 2),
+                      StarRating(
+                        rating: entry.rating,
+                        sources: entry.ratedSourceCount,
+                      ),
+                    ],
                     const SizedBox(height: 4),
                     Wrap(
                       spacing: 6,
@@ -888,6 +908,7 @@ class _FilterSheetState extends State<_FilterSheet> {
   late Set<String> _statuses;
   late bool _matchAll;
   late bool _unknown;
+  late double _minStars;
   late CatalogSort _sort;
 
   @override
@@ -900,6 +921,7 @@ class _FilterSheetState extends State<_FilterSheet> {
     _statuses = {...q.statuses};
     _matchAll = q.matchAllGenres;
     _unknown = q.includeUnknown;
+    _minStars = q.minStars;
     _sort = q.sort;
   }
 
@@ -925,6 +947,7 @@ class _FilterSheetState extends State<_FilterSheet> {
         _statuses.clear();
         _matchAll = false;
         _unknown = false;
+        _minStars = 0;
         _sort = CatalogSort.recent;
       });
 
@@ -984,6 +1007,18 @@ class _FilterSheetState extends State<_FilterSheet> {
                           ),
                       ],
                     ),
+                    _section('Minimum rating'),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        for (final v in _starOptions)
+                          ChoiceChip(
+                            label: Text(v == 0 ? 'Any' : '$v★ and up'),
+                            selected: _minStars == v,
+                            onSelected: (_) => setState(() => _minStars = v),
+                          ),
+                      ],
+                    ),
                     _section('Genres  (tap to include, tap again to exclude)'),
                     Wrap(
                       spacing: 8,
@@ -1039,6 +1074,7 @@ class _FilterSheetState extends State<_FilterSheet> {
                       types: {..._types},
                       statuses: {..._statuses},
                       matchAllGenres: _matchAll,
+                      minStars: _minStars,
                       includeUnknown: _unknown,
                       sort: _sort,
                     ),

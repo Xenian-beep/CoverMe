@@ -8,7 +8,7 @@ import '../services/series_matcher.dart';
 import 'catalog_entry.dart';
 import 'taxonomy.dart';
 
-enum CatalogSort { recent, title, sources, added }
+enum CatalogSort { recent, title, sources, added, rating }
 
 // Everything Discover can filter on. All sets hold canonical keys from
 // [Taxonomy], never a site's raw wording.
@@ -20,6 +20,9 @@ class CatalogQuery {
   final Set<String> types;
   final Set<String> statuses;
   final bool matchAllGenres;
+
+  // Smallest average rating to show, in stars (0 = any).
+  final double minStars;
 
   // When a genre/type/status filter is active, also let through entries
   // whose value is still unknown instead of hiding them.
@@ -34,6 +37,7 @@ class CatalogQuery {
     this.types = const {},
     this.statuses = const {},
     this.matchAllGenres = false,
+    this.minStars = 0,
     this.includeUnknown = false,
     this.sort = CatalogSort.recent,
   });
@@ -44,7 +48,8 @@ class CatalogQuery {
       excludeGenres.isNotEmpty ||
       tags.isNotEmpty ||
       types.isNotEmpty ||
-      statuses.isNotEmpty;
+      statuses.isNotEmpty ||
+      minStars > 0;
 
   CatalogQuery copyWith({
     String? text,
@@ -54,6 +59,7 @@ class CatalogQuery {
     Set<String>? types,
     Set<String>? statuses,
     bool? matchAllGenres,
+    double? minStars,
     bool? includeUnknown,
     CatalogSort? sort,
   }) =>
@@ -65,6 +71,7 @@ class CatalogQuery {
         types: types ?? this.types,
         statuses: statuses ?? this.statuses,
         matchAllGenres: matchAllGenres ?? this.matchAllGenres,
+        minStars: minStars ?? this.minStars,
         includeUnknown: includeUnknown ?? this.includeUnknown,
         sort: sort ?? this.sort,
       );
@@ -80,6 +87,7 @@ class CatalogQuery {
       s(types).join(','),
       s(statuses).join(','),
       matchAllGenres,
+      minStars,
       includeUnknown,
       sort.name,
     ].join('|');
@@ -314,9 +322,15 @@ class CatalogStore {
         url: m.sourceUrl,
         latestChapter: m.latestChapter,
         coverUrl: m.coverUrl,
+        rating: m.rating,
+        ratingCount: m.ratingCount,
       ));
     } else {
       final s = existing.first;
+      if (m.rating > 0) {
+        s.rating = m.rating;
+        s.ratingCount = m.ratingCount;
+      }
       if (m.latestChapter.isNotEmpty && m.latestChapter != s.latestChapter) {
         s.latestChapter = m.latestChapter;
         e.activityAt = DateTime.now().millisecondsSinceEpoch;
@@ -409,6 +423,23 @@ class CatalogStore {
     _index(e);
     _dirty.add(e.id);
     return dups.length;
+  }
+
+  // Average rating (0-10) of the catalogue entries these source URLs belong to, or 0 when none are known. Lets the library show the same stars Discover does.
+  double ratingForUrls(Iterable<String> urls) {
+    final seen = <String>{};
+    var total = 0.0;
+    var count = 0;
+    for (final u in urls) {
+      final id = _urlIdx[u];
+      if (id == null || !seen.add(id)) continue;
+      final r = _byId[id]?.rating ?? 0;
+      if (r > 0) {
+        total += r;
+        count++;
+      }
+    }
+    return count == 0 ? 0 : total / count;
   }
 
   // Entries whose sources haven't been re-checked for a while: the ones on screen first, then whichever has waited longest.
@@ -506,6 +537,14 @@ class CatalogStore {
         continue;
       }
       if (q.tags.isNotEmpty && !e.tags.containsAll(q.tags)) continue;
+      if (q.minStars > 0) {
+        final r = e.rating;
+        if (r <= 0) {
+          if (!q.includeUnknown) continue;
+        } else if (r / 2 < q.minStars) {
+          continue;
+        }
+      }
 
       out.add(e);
     }
@@ -535,6 +574,13 @@ class CatalogStore {
         out.sort((a, b) {
           final c = b.createdAt.compareTo(a.createdAt);
           return c != 0 ? c : a.id.compareTo(b.id);
+        });
+      case CatalogSort.rating:
+        out.sort((a, b) {
+          final c = b.rating.compareTo(a.rating);
+          if (c != 0) return c;
+          final d = b.sources.length.compareTo(a.sources.length);
+          return d != 0 ? d : a.id.compareTo(b.id);
         });
     }
     return out.map((e) => e.id).toList();

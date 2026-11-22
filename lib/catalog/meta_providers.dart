@@ -11,7 +11,8 @@ import 'catalog_entry.dart';
 import 'crawl_page.dart';
 import 'taxonomy.dart';
 
-// What one provider knows about one series, in raw form. The enricher runs [labels] through [Taxonomy] before anything is stored.
+// What one provider knows about one series, in raw form. The enricher runs
+// [labels] through [Taxonomy] before anything is stored.
 class MetaResult {
   // 'mangadex' | 'anilist' | 'site:<siteKey>'
   final String provider;
@@ -172,7 +173,8 @@ class MangaDexMeta {
     return _scraped(item, site, displayName);
   }
 
-  // One page of MangaDex titles as catalogue input (100 per page, newest chapter first). MangaDex only serves the first 10,000 results.
+  // One page of MangaDex titles as catalogue input (100 per page, newest
+  // chapter first). MangaDex only serves the first 10,000 results.
   static Future<CrawlPage?> fetchPage(
     String site,
     int page,
@@ -201,9 +203,15 @@ class MangaDexMeta {
     final reachable = total < 10000 ? total : 10000;
     final totalPages = (reachable + limit - 1) ~/ limit;
 
+    final ratings = await _ratings([
+      for (final m in data)
+        if (m is Map && m['id'] != null) m['id'].toString(),
+    ]);
+
     final items = <ScrapedManga>[];
     for (final m in data) {
-      final s = _scraped(m, site, displayName);
+      final id = m is Map ? m['id']?.toString() : null;
+      final s = _scraped(m, site, displayName, rating: ratings[id] ?? 0);
       if (s != null) items.add(s);
     }
     return CrawlPage(
@@ -214,7 +222,33 @@ class MangaDexMeta {
     );
   }
 
-  static ScrapedManga? _scraped(dynamic m, String site, String displayName) {
+  // MangaDex rating (0-10) for up to 100 titles in one request.
+  static Future<Map<String, double>> _ratings(List<String> ids) async {
+    if (ids.isEmpty) return {};
+    final json = await _getJson(Uri.https(
+      _host,
+      '/statistics/manga',
+      <String, dynamic>{'manga[]': ids},
+    ));
+    final stats = json is Map ? json['statistics'] : null;
+    if (stats is! Map) return {};
+
+    final out = <String, double>{};
+    stats.forEach((id, v) {
+      final r = v is Map ? v['rating'] : null;
+      if (r is! Map) return;
+      final value = (r['bayesian'] as num?) ?? (r['average'] as num?);
+      if (value != null && value > 0) out[id.toString()] = value.toDouble();
+    });
+    return out;
+  }
+
+  static ScrapedManga? _scraped(
+    dynamic m,
+    String site,
+    String displayName, {
+    double rating = 0,
+  }) {
     if (m is! Map) return null;
     final id = m['id']?.toString() ?? '';
     final attrs = m['attributes'];
@@ -249,12 +283,14 @@ class MangaDexMeta {
       genres: meta.labels,
       status: meta.status,
       type: meta.type,
+      rating: rating,
     );
   }
 }
 
+// ---------------------------------------------------------------------------
 // AniList
-
+// ---------------------------------------------------------------------------
 
 class AniListMeta {
   static const String _endpoint = 'https://graphql.anilist.co';
@@ -280,7 +316,9 @@ class AniListMeta {
     }
   }
 
-  // Looks up several entries per request (GraphQL aliases). Returns entry id -> result for the ones that matched. Stops early if the API asks us to slow down; the remaining entries are retried next run.
+  // Looks up several entries per request (GraphQL aliases). Returns
+  // entry id -> result for the ones that matched. Stops early if the API
+  // asks us to slow down; the remaining entries are retried next run.
   static Future<Map<String, MetaResult>> lookupBatch(
     List<CatalogEntry> entries,
   ) async {
@@ -390,9 +428,9 @@ class AniListMeta {
   }
 }
 
-
+// ---------------------------------------------------------------------------
 // The sites' own series pages (driven by the gist's "series" block)
-
+// ---------------------------------------------------------------------------
 
 class SitePageMeta {
   static const Duration _gap = Duration(milliseconds: 800);
@@ -491,7 +529,8 @@ class SitePageMeta {
     }
   }
 
-  // Finds an element whose text is exactly [label] (e.g. "Status:") and returns the text of the element right after it.
+  // Finds an element whose text is exactly [label] (e.g. "Status:") and
+  // returns the text of the element right after it.
   static String _byLabel(dynamic doc, String label) {
     for (final el in doc.querySelectorAll('p, dt, td, th, span, label, strong, b')) {
       if (el.text.trim() == label) {

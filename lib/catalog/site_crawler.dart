@@ -5,21 +5,21 @@ import 'package:http/http.dart' as http;
 
 import '../models/scraped_manga.dart';
 import '../services/scraper_service.dart';
+import 'astro_props.dart';
 import 'crawl_page.dart';
+import 'json_path.dart';
 import 'meta_providers.dart';
 
 export 'crawl_page.dart';
 
-// Reads one page of a site's browse list, using the "browse" and "listing" blocks from the gist. Two shapes: mode "html" (the URL returns the listing page itself) and mode "jsonHtml" (the URL returns JSON whose htmlField holds the card markup, like Mgeko).
+// Reads one page of a site's browse list, using the "browse" block of the gist (plus "listing" for HTML cards). Four shapes: mode "html" (the URL returns the listing page itself), "jsonHtml" (JSON whose htmlField holds the card markup, like Mgeko), "astro" (the data sits in an Astro island's props, like Asura) and "json" (a plain JSON API).
 class SiteCrawler {
   static const Map<String, String> _headers = {
     'User-Agent': 'Mozilla/5.0',
     'Accept': 'text/html,application/json;q=0.9,*/*;q=0.8',
   };
 
-  // [template] overrides the site's default browse URL, e.g. a facet URL
-  // like ".../genre/{value}?page={page}". [vars] fills extra {placeholders}.
-  // Returns null when the request fails or the site has no browse config.
+  // [template] overrides the site's default browse URL, e.g. a search URL. [vars] fills extra {placeholders}. Returns null when the request fails or the site has no browse config; an empty page means the list has ended.
   static Future<CrawlPage?> fetch(
     String site,
     int page, {
@@ -33,8 +33,12 @@ class SiteCrawler {
     }
 
     final browse = cfg['browse'];
+    if (browse is! Map) return null;
+    final mode = (browse['mode'] ?? 'html').toString();
+
     final listing = cfg['listing'];
-    if (browse is! Map || listing is! Map) return null;
+    final cards = mode == 'html' || mode == 'jsonHtml';
+    if (cards && listing is! Map) return null;
 
     final tpl = (template ?? browse['urlTemplate'])?.toString() ?? '';
     if (tpl.isEmpty) return null;
@@ -47,18 +51,35 @@ class SiteCrawler {
     final uri = Uri.tryParse(url);
     if (uri == null) return null;
 
-    final mode = (browse['mode'] ?? 'html').toString();
     final displayName = (cfg['displayName'] ?? site).toString();
+    final scale = _number(
+      browse['ratingScale'] ?? (listing is Map ? listing['ratingScale'] : null),
+      10,
+    );
 
     try {
       final res = await http
           .get(uri, headers: _headers)
           .timeout(const Duration(seconds: 15));
+
+      // Most sites answer 404 for a page past the last one: that is the end of the list, not a failure.
+      if (res.statusCode == 404) return CrawlPage(items: const [], page: page);
       if (res.statusCode != 200) return null;
 
       var body = utf8.decode(res.bodyBytes, allowMalformed: true);
       var totalPages = 0;
       var totalResults = 0;
+
+      if (mode == 'astro') {
+        final props =
+            AstroProps.read(html_parser.parse(body), '${browse['island'] ?? ''}');
+        return _fromItems(props, browse, uri, site, displayName, scale, page);
+      }
+
+      if (mode == 'json') {
+        return _fromItems(
+            jsonDecode(body), browse, uri, site, displayName, scale, page);
+      }
 
       if (mode == 'jsonHtml') {
         final j = jsonDecode(body);
@@ -68,12 +89,13 @@ class SiteCrawler {
         totalResults = _asInt(j[browse['totalResultsField'] ?? 'total_results']);
       }
 
-      final items = _parse(
+      final items = _parseCards(
         body,
-        Map<String, dynamic>.from(listing),
+        Map<String, dynamic>.from(listing as Map),
         uri,
         site,
         displayName,
+        scale,
       );
       return CrawlPage(
         items: items,
@@ -91,21 +113,104 @@ class SiteCrawler {
     return int.tryParse(v?.toString() ?? '') ?? 0;
   }
 
-  static List<ScrapedManga> _parse(
+  static double _number(dynamic v, double fallback) {
+    if (v is num) return v.toDouble();
+    return double.tryParse(v?.toString() ?? '') ?? fallback;
+  }
+
+  // Puts a site's rating on the 0-10 scale. [scale] is the best score the site gives (5 for five-star sites, 10 for the rest).
+  static double _scaled(double value, double scale) {
+    if (value <= 0 || scale <= 0) return 0;
+    return (value * 10 / scale).clamp(0.0, 10.0).toDouble();
+  }
+
+  // First number in a piece of text such as "⭐ 4.3" or "Rating 8.5/10".
+  static double _ratingFrom(String text, double scale) {
+    final m = RegExp(r'\d+(?:[.,]\d+)?').firstMatch(text);
+    if (m == null) return 0;
+    final v = double.tryParse(m.group(0)!.replaceAll(',', '.')) ?? 0;
+    return _scaled(v, scale);
+  }
+
+  // JSON-shaped sites: the list sits at browse.listPath and browse.fields maps each series field to a path inside one item.
+  static CrawlPage? _fromItems(
+    dynamic root,
+    Map browse,
+    Uri base,
+    String site,
+    String displayName,
+    double scale,
+    int page,
+  ) {
+    if (root == null) return null;
+    final list = JsonPath.get(root, (browse['listPath'] ?? '').toString());
+    final fields = browse['fields'];
+    if (list is! List || fields is! Map) return null;
+
+    final items = <ScrapedManga>[];
+    for (final item in list) {
+      final m = _fromFields(item, fields, base, site, displayName, scale);
+      if (m != null) items.add(m);
+    }
+
+    final totalPath = (browse['totalPagesPath'] ?? '').toString();
+    return CrawlPage(
+      items: items,
+      page: page,
+      totalPages: totalPath.isEmpty ? 0 : JsonPath.number(root, totalPath).toInt(),
+    );
+  }
+
+  static ScrapedManga? _fromFields(
+    dynamic item,
+    Map f,
+    Uri base,
+    String site,
+    String displayName,
+    double scale,
+  ) {
+    String path(String key) => (f[key] ?? '').toString();
+    String resolve(String raw) => raw.isEmpty ? '' : base.resolve(raw).toString();
+
+    final title = JsonPath.text(item, path('title'));
+    final url = resolve(JsonPath.text(item, path('url')));
+    if (title.isEmpty || url.isEmpty) return null;
+
+    return ScrapedManga(
+      title: title,
+      coverUrl: resolve(JsonPath.text(item, path('cover'))),
+      sourceUrl: url,
+      chapterUrl: url,
+      latestChapter: JsonPath.text(item, path('latestChapter')),
+      description: JsonPath.text(item, path('description')),
+      sourceSite: site,
+      sourceDisplayName: displayName,
+      altTitles: JsonPath.strings(item, path('altTitles')),
+      genres: JsonPath.strings(item, path('genres')),
+      status: JsonPath.text(item, path('status')),
+      type: JsonPath.text(item, path('type')),
+      referer: '${base.scheme}://${base.host}/',
+      rating: _scaled(JsonPath.number(item, path('rating')), scale),
+      ratingCount: JsonPath.number(item, path('ratingCount')).toInt(),
+    );
+  }
+
+  // HTML-shaped sites: one element per series, with selectors from the gist's "listing" block.
+  static List<ScrapedManga> _parseCards(
     String body,
     Map<String, dynamic> listing,
     Uri pageUri,
     String site,
     String displayName,
+    double scale,
   ) {
-    final itemSel = (listing['itemSelector'] ?? '').toString();
-    final titleSel = (listing['titleSelector'] ?? '').toString();
+    String sel(String key) => (listing[key] ?? '').toString();
+
+    final itemSel = sel('itemSelector');
+    final titleSel = sel('titleSelector');
     if (itemSel.isEmpty || titleSel.isEmpty) return [];
 
-    final titleAttr = (listing['titleAttribute'] ?? '').toString();
-    final coverSel = (listing['coverSelector'] ?? '').toString();
-    final chapterSel = (listing['chapterLinkSelector'] ?? '').toString();
-    final descSel = (listing['descriptionSelector'] ?? '').toString();
+    final titleAttr = sel('titleAttribute');
     final referer = '${pageUri.scheme}://${pageUri.host}/';
 
     String resolve(String raw) =>
@@ -127,24 +232,25 @@ class SiteCrawler {
       if (title.isEmpty || sourceUrl.isEmpty) continue;
 
       var coverUrl = '';
-      if (coverSel.isNotEmpty) {
-        final el = item.querySelector(coverSel);
+      if (sel('coverSelector').isNotEmpty) {
+        final el = item.querySelector(sel('coverSelector'));
         coverUrl = resolve(
             el?.attributes['data-src'] ?? el?.attributes['src'] ?? '');
       }
 
       var latestChapter = '';
       var chapterUrl = '';
-      if (chapterSel.isNotEmpty) {
-        final el = item.querySelector(chapterSel);
-        latestChapter = el?.text.trim() ?? '';
+      if (sel('chapterLinkSelector').isNotEmpty) {
+        final el = item.querySelector(sel('chapterLinkSelector'));
+        latestChapter = (el?.text ?? '')
+            .replaceFirst(RegExp(r'^\s*chapter\s*', caseSensitive: false), '')
+            .trim();
         chapterUrl = resolve(el?.attributes['href'] ?? '');
       }
 
-      var description = '';
-      if (descSel.isNotEmpty) {
-        description = item.querySelector(descSel)?.text.trim() ?? '';
-      }
+      String text(String key) => sel(key).isEmpty
+          ? ''
+          : (item.querySelector(sel(key))?.text.trim() ?? '');
 
       out.add(ScrapedManga(
         title: title,
@@ -152,10 +258,13 @@ class SiteCrawler {
         sourceUrl: sourceUrl,
         chapterUrl: chapterUrl.isNotEmpty ? chapterUrl : sourceUrl,
         latestChapter: latestChapter,
-        description: description,
+        description: text('descriptionSelector'),
         sourceSite: site,
         sourceDisplayName: displayName,
+        status: text('statusSelector'),
+        type: text('typeSelector'),
         referer: referer,
+        rating: _ratingFrom(text('ratingSelector'), scale),
       ));
     }
     return out;
