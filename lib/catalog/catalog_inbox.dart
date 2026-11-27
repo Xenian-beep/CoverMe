@@ -14,12 +14,14 @@ class CatalogInbox {
   static const String _fileName = 'catalog_inbox.json';
 
   // The file lives in the same folder as the Hive boxes, which both isolates can find.
-  static File? _file() {
+  static File? fileIn(String name) {
     if (!Hive.isBoxOpen('configBox')) return null;
     final path = Hive.box('configBox').path;
     if (path == null) return null;
-    return File('${File(path).parent.path}/$_fileName');
+    return File('${File(path).parent.path}/$name');
   }
+
+  static File? _file() => fileIn(_fileName);
 
   // Background isolate: fetch and write. Touches no catalogue box.
   static Future<void> collect() async {
@@ -44,7 +46,7 @@ class CatalogInbox {
         items.addAll(r.items);
         await Future.delayed(const Duration(milliseconds: 700));
       }
-      if (items.isNotEmpty) bySite[site] = [for (final m in items) _toMap(m)];
+      if (items.isNotEmpty) bySite[site] = [for (final m in items) toMap(m)];
     }));
     if (bySite.isEmpty) return;
 
@@ -84,7 +86,7 @@ class CatalogInbox {
       if (list is! List) continue;
       final items = <ScrapedManga>[
         for (final m in list)
-          if (m is Map) _fromMap(Map<String, dynamic>.from(m)),
+          if (m is Map) fromMap(Map<String, dynamic>.from(m)),
       ];
       await CatalogSync.instance.applyLatest(entry.key.toString(), items);
       count += items.length;
@@ -93,7 +95,7 @@ class CatalogInbox {
     return count;
   }
 
-  static Map<String, dynamic> _toMap(ScrapedManga m) => {
+  static Map<String, dynamic> toMap(ScrapedManga m) => {
         't': m.title,
         'cv': m.coverUrl,
         'u': m.sourceUrl,
@@ -112,7 +114,7 @@ class CatalogInbox {
         'la': m.latestAt,
       };
 
-  static ScrapedManga _fromMap(Map<String, dynamic> j) {
+  static ScrapedManga fromMap(Map<String, dynamic> j) {
     List<String> strings(dynamic v) =>
         v is List ? v.map((e) => e.toString()).toList() : <String>[];
     String str(String k) => (j[k] ?? '').toString();

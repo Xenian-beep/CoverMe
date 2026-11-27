@@ -62,7 +62,8 @@ class _CatalogSyncCardState extends State<CatalogSyncCard> {
       _busy = false;
       _progress = '';
       _result = '${r.processed} looked at: MangaDex ${r.viaMangaDex}, '
-          'AniList ${r.viaAniList}, site pages ${r.viaSitePage}\n'
+          'AniList ${r.viaAniList}, site pages ${r.viaSitePage}, '
+          'title search ${r.viaTitleSearch}\n'
           '${r.merged} duplicates merged, ${r.unmatched} unmatched';
     });
   }

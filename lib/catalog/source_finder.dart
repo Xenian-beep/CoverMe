@@ -32,6 +32,50 @@ class SourceFinder {
     return added;
   }
 
+  // True when at least one site that isn't MangaDex could still be searched for this series.
+  static bool canSearchOthers(CatalogEntry e) {
+    final have = e.sources.map((s) => s.site).toSet();
+    for (final site in ScraperService.supportedSites) {
+      if (have.contains(site)) continue;
+      if (_searchTemplate(site).isNotEmpty) return true;
+    }
+    return false;
+  }
+
+  static String _searchTemplate(String site) {
+    final cfg = ScraperService.getSiteConfig(site);
+    if (cfg == null || cfg['type'] == 'mangadex') return '';
+    final browse = cfg['browse'];
+    return browse is Map ? (browse['searchUrlTemplate'] ?? '').toString() : '';
+  }
+
+  // Searches the sites that aren't MangaDex by title, for series MangaDex has no match for. Touches no catalogue data, so it also works in the background isolate; the caller decides what to do with what it returns.
+  static Future<List<ScrapedManga>> findOnOtherSites(CatalogEntry e) async {
+    final have = e.sources.map((s) => s.site).toSet();
+    final out = <ScrapedManga>[];
+    for (final site in ScraperService.supportedSites) {
+      if (have.contains(site) || _searchTemplate(site).isEmpty) continue;
+      final found = await _search(site, e);
+      if (found != null) out.add(found);
+    }
+    return out;
+  }
+
+  // Same search, added straight to the catalogue. Returns how many sources were added. Leaves the 4-day schedule alone (MangaDex isn't searched here); a find only resets the miss count.
+  static Future<int> searchByTitle(CatalogEntry e) async {
+    final store = CatalogStore.instance;
+    final before = e.sources.length;
+    for (final m in await findOnOtherSites(e)) {
+      store.upsertScraped(m);
+    }
+    await store.reconcile(e);
+
+    final added = e.sources.length - before;
+    if (added > 0) e.sourceMisses = 0;
+    store.touch(e);
+    return added;
+  }
+
   static Future<ScrapedManga?> _search(String site, CatalogEntry e) async {
     final cfg = ScraperService.getSiteConfig(site);
     if (cfg == null) return null;

@@ -35,6 +35,33 @@ class MetaResult {
     this.mangadexId = '',
     this.anilistId = 0,
   });
+
+  // Used to carry a result from the background isolate to the app.
+  Map<String, dynamic> toJson() => {
+        'p': provider,
+        'l': labels,
+        'ty': type,
+        'st': status,
+        'al': altTitles,
+        'de': description,
+        'md': mangadexId,
+        'an': anilistId,
+      };
+
+  factory MetaResult.fromJson(Map<String, dynamic> j) {
+    List<String> strings(dynamic v) =>
+        v is List ? v.map((e) => e.toString()).toList() : <String>[];
+    return MetaResult(
+      provider: (j['p'] ?? '').toString(),
+      labels: strings(j['l']),
+      type: (j['ty'] ?? '').toString(),
+      status: (j['st'] ?? '').toString(),
+      altTitles: strings(j['al']),
+      description: (j['de'] ?? '').toString(),
+      mangadexId: (j['md'] ?? '').toString(),
+      anilistId: (j['an'] as num?)?.toInt() ?? 0,
+    );
+  }
 }
 
 // True when any title in [a] equals any title in [b] after normalising.

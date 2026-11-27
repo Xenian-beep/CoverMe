@@ -4,9 +4,10 @@ import '../main.dart';
 import '../models/series.dart';
 import '../services/services_repository.dart';
 import '../services/update_checker_service.dart';
-import '../widgets/cover_image.dart';
+import '../widgets/new_chapters_shelf.dart';
 import '../widgets/series_card.dart';
 import '../widgets/series_grid_tile.dart';
+import '../widgets/series_quick_actions.dart';
 import '../widgets/sort_filter_bar.dart';
 import 'add_series_screen.dart';
 import 'series_detail_screen.dart';
@@ -79,6 +80,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       series.isFavourite = !series.isFavourite;
       series.save();
     });
+  }
+
+  void _showActions(Series series) {
+    showSeriesQuickActions(context, series, onOpen: () => _open(series));
   }
 
   void _clearFilters() {
@@ -174,117 +179,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  // Top of the page: either a strip of series with new chapters, or a short "all caught up" note.
-  Widget _buildBanner(BuildContext context, List<Series> updated, int total) {
+  // Shown instead of the shelf when there is nothing new.
+  Widget _buildCaughtUp(BuildContext context, int total) {
     final cs = Theme.of(context).colorScheme;
-
-    if (updated.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(14),
-          ),
-          child: Row(
-            children: [
-              Icon(Icons.check_circle_outline, color: cs.primary),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  "You're all caught up · $total series",
-                  style: TextStyle(color: cs.onSurfaceVariant),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
     return Padding(
-      padding: const EdgeInsets.fromLTRB(12, 8, 12, 0),
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
       child: Container(
-        padding: const EdgeInsets.fromLTRB(14, 10, 8, 12),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         decoration: BoxDecoration(
-          color: cs.primaryContainer,
+          color: cs.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(14),
         ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+        child: Row(
           children: [
-            Row(
-              children: [
-                Icon(Icons.fiber_new, color: cs.onPrimaryContainer),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    updated.length == 1
-                        ? '1 series has a new chapter'
-                        : '${updated.length} series have new chapters',
-                    style: TextStyle(
-                      fontWeight: FontWeight.w600,
-                      color: cs.onPrimaryContainer,
-                    ),
-                  ),
-                ),
-                TextButton(
-                  onPressed: () =>
-                      setState(() => _filter = LibraryFilter.updates),
-                  child: const Text('See all'),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            SizedBox(
-              height: 152,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: updated.length > 10 ? 10 : updated.length,
-                separatorBuilder: (_, _) => const SizedBox(width: 10),
-                itemBuilder: (context, i) {
-                  final s = updated[i];
-                  return GestureDetector(
-                    onTap: () => _open(s),
-                    child: SizedBox(
-                      width: 84,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          CoverImage(
-                            url: s.coverUrl,
-                            sourceSite: s.sourceSite,
-                            width: 84,
-                            height: 112,
-                            radius: 10,
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            'Ch. ${s.lastKnownChapter}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: cs.onPrimaryContainer,
-                            ),
-                          ),
-                          Text(
-                            s.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              fontSize: 10,
-                              color: cs.onPrimaryContainer
-                                  .withValues(alpha: 0.75),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  );
-                },
+            Icon(Icons.check_circle_outline, color: cs.primary),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Text(
+                "You're all caught up · $total series",
+                style: TextStyle(color: cs.onSurfaceVariant),
               ),
             ),
           ],
@@ -292,6 +205,82 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
     );
   }
+
+  // Title row above the library list or grid.
+  Widget _buildLibraryHeader(BuildContext context, int shown, int total) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+      child: Row(
+        children: [
+          Text(
+            'Library',
+            style: Theme.of(context)
+                .textTheme
+                .titleMedium
+                ?.copyWith(fontWeight: FontWeight.w600),
+          ),
+          const SizedBox(width: 8),
+          Text(
+            shown == total ? '$total' : '$shown of $total',
+            style: TextStyle(color: cs.onSurfaceVariant, fontSize: 13),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _searchField() => TextField(
+        controller: _searchController,
+        autofocus: true,
+        decoration: const InputDecoration(
+          hintText: 'Search your library…',
+          filled: false,
+          border: InputBorder.none,
+        ),
+        onChanged: (v) => setState(() => _search = v),
+      );
+
+  PreferredSizeWidget _refreshBar() => PreferredSize(
+        preferredSize: const Size.fromHeight(3),
+        child: ValueListenableBuilder<bool>(
+          valueListenable: UpdateCheckerService.isRefreshing,
+          builder: (_, refreshing, _) => refreshing
+              ? const LinearProgressIndicator(minHeight: 3)
+              : const SizedBox(height: 3),
+        ),
+      );
+
+  List<Widget> _appBarActions({bool search = true}) => [
+        if (search)
+          IconButton(
+            icon: Icon(_searching ? Icons.close : Icons.search),
+            tooltip: _searching ? 'Close search' : 'Search library',
+            onPressed: () => setState(() {
+              _searching = !_searching;
+              if (!_searching) {
+                _search = '';
+                _searchController.clear();
+              }
+            }),
+          ),
+        IconButton(
+          icon: Icon(
+            themeModeNotifier.value == ThemeMode.dark
+                ? Icons.light_mode
+                : Icons.dark_mode,
+          ),
+          tooltip: 'Toggle theme',
+          onPressed: () {
+            setState(() {
+              themeModeNotifier.value =
+                  themeModeNotifier.value == ThemeMode.dark
+                      ? ThemeMode.light
+                      : ThemeMode.dark;
+            });
+          },
+        ),
+      ];
 
   @override
   Widget build(BuildContext context) {
@@ -323,67 +312,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           series: s,
           onFavouriteToggle: () => _toggleFavourite(s),
           onTap: () => _open(s),
+          onLongPress: () => _showActions(s),
         );
 
     Widget tileFor(Series s) => SeriesGridTile(
           series: s,
           onFavouriteToggle: () => _toggleFavourite(s),
           onTap: () => _open(s),
+          onLongPress: () => _showActions(s),
         );
 
     return Scaffold(
-      appBar: AppBar(
-        title: _searching
-            ? TextField(
-                controller: _searchController,
-                autofocus: true,
-                decoration: const InputDecoration(
-                  hintText: 'Search your library…',
-                  filled: false,
-                  border: InputBorder.none,
-                ),
-                onChanged: (v) => setState(() => _search = v),
-              )
-            : const Text('Manga Tracker'),
-        bottom: PreferredSize(
-          preferredSize: const Size.fromHeight(3),
-          child: ValueListenableBuilder<bool>(
-            valueListenable: UpdateCheckerService.isRefreshing,
-            builder: (_, refreshing, _) => refreshing
-                ? const LinearProgressIndicator(minHeight: 3)
-                : const SizedBox(height: 3),
-          ),
-        ),
-        actions: [
-          IconButton(
-            icon: Icon(_searching ? Icons.close : Icons.search),
-            tooltip: _searching ? 'Close search' : 'Search library',
-            onPressed: () => setState(() {
-              _searching = !_searching;
-              if (!_searching) {
-                _search = '';
-                _searchController.clear();
-              }
-            }),
-          ),
-          IconButton(
-            icon: Icon(
-              themeModeNotifier.value == ThemeMode.dark
-                  ? Icons.light_mode
-                  : Icons.dark_mode,
-            ),
-            tooltip: 'Toggle theme',
-            onPressed: () {
-              setState(() {
-                themeModeNotifier.value =
-                    themeModeNotifier.value == ThemeMode.dark
-                        ? ThemeMode.light
-                        : ThemeMode.dark;
-              });
-            },
-          ),
-        ],
-      ),
+      // With an empty library there is nothing to scroll, so a plain bar will do.
+      appBar: all.isEmpty
+          ? AppBar(
+              title: const Text('Library'),
+              bottom: _refreshBar(),
+              actions: _appBarActions(search: false),
+            )
+          : null,
       body: all.isEmpty
           ? _buildEmptyState(context)
           : RefreshIndicator(
@@ -393,10 +340,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               child: CustomScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 slivers: [
+                  // Slides away when scrolling down and comes back on the first scroll up.
+                  if (_searching)
+                    SliverAppBar(
+                      floating: true,
+                      snap: true,
+                      title: _searchField(),
+                      bottom: _refreshBar(),
+                      actions: _appBarActions(),
+                    )
+                  else
+                    SliverAppBar.medium(
+                      floating: true,
+                      snap: true,
+                      title: const Text('Library'),
+                      bottom: _refreshBar(),
+                      actions: _appBarActions(),
+                    ),
                   if (showBanner)
                     SliverToBoxAdapter(
-                      child: _buildBanner(context, updated, all.length),
+                      child: updated.isEmpty
+                          ? _buildCaughtUp(context, all.length)
+                          : NewChaptersShelf(
+                              series: updated,
+                              onOpen: _open,
+                              onLongPress: _showActions,
+                              onSeeAll: () =>
+                                  setState(() => _filter = LibraryFilter.updates),
+                            ),
                     ),
+                  SliverToBoxAdapter(
+                    child: _buildLibraryHeader(context, visible.length, all.length),
+                  ),
                   SliverToBoxAdapter(
                     child: SortFilterBar(
                       filters: LibraryFilter.values,

@@ -3,6 +3,7 @@ import 'package:flutter/widgets.dart';
 
 import 'catalog_enricher.dart';
 import 'catalog_inbox.dart';
+import 'enrich_handoff.dart';
 import 'catalog_store.dart';
 import 'catalog_sync.dart';
 import 'source_finder.dart';
@@ -42,11 +43,20 @@ class CatalogGrower with WidgetsBindingObserver {
     _boot();
   }
 
-  // Whatever the background task fetched while the app was closed is merged first, then the newest pages are read live.
+  // Whatever the background task fetched and looked up while the app was closed is merged first, then the newest pages are read live.
   Future<void> _boot() async {
-    await CatalogInbox.drain();
+    await _drainBackground();
     syncLatest();
     _wake();
+  }
+
+  Future<void> _drainBackground() async {
+    try {
+      await CatalogInbox.drain();
+      await EnrichHandoff.drain();
+    } catch (_) {
+      // A bad file from the background task must never stop the app.
+    }
   }
 
   @override
@@ -54,10 +64,13 @@ class CatalogGrower with WidgetsBindingObserver {
     _foreground = state == AppLifecycleState.resumed;
     if (_foreground) {
       _emptyRounds = 0;
-      CatalogInbox.drain().then((_) {
+      _drainBackground().then((_) {
         if (DateTime.now().difference(_lastLatest) > _resumeAfter) syncLatest();
         _wake();
       });
+    } else {
+      // Leave the entries that still need details for the background task.
+      EnrichHandoff.writeQueue();
     }
   }
 
@@ -119,6 +132,7 @@ class CatalogGrower with WidgetsBindingObserver {
         final enrich = await CatalogEnricher.instance.run(
           limit: 8,
           siteLimit: 3,
+          searchLimit: 2,
           priorityIds: _visible,
         );
 
@@ -145,6 +159,8 @@ class CatalogGrower with WidgetsBindingObserver {
     } finally {
       if (!_latestRunning) status.value = '';
       _looping = false;
+      // The app may be killed without a pause event: keep the queue current.
+      if (_foreground) EnrichHandoff.writeQueue();
     }
   }
 }

@@ -9,12 +9,14 @@ class SeriesCard extends StatelessWidget {
   final Series series;
   final VoidCallback onFavouriteToggle;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   const SeriesCard({
     super.key,
     required this.series,
     required this.onFavouriteToggle,
     required this.onTap,
+    this.onLongPress,
   });
 
   Widget _pill(BuildContext context, String label) {
@@ -43,6 +45,7 @@ class SeriesCard extends StatelessWidget {
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: Padding(
           padding: const EdgeInsets.all(10),
           child: Row(

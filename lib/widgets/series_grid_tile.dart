@@ -8,12 +8,14 @@ class SeriesGridTile extends StatelessWidget {
   final Series series;
   final VoidCallback onFavouriteToggle;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
 
   const SeriesGridTile({
     super.key,
     required this.series,
     required this.onFavouriteToggle,
     required this.onTap,
+    this.onLongPress,
   });
 
   @override
@@ -24,6 +26,7 @@ class SeriesGridTile extends StatelessWidget {
       borderRadius: BorderRadius.circular(12),
       child: GestureDetector(
         onTap: onTap,
+        onLongPress: onLongPress,
         child: LayoutBuilder(
           builder: (context, c) => Stack(
             fit: StackFit.expand,
