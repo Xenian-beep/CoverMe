@@ -1,5 +1,8 @@
 // One place a series can be read: a site plus that site's URL for it.
 class CatalogSource {
+  // Rank of a source the site's latest-updates list hasn't placed yet: sorts after every ranked one.
+  static const int unranked = 1 << 30;
+
   final String site;
   final String url;
   String latestChapter;
@@ -10,6 +13,12 @@ class CatalogSource {
   double rating;
   int ratingCount;
 
+  // Position in the site's latest-updates list when last seen (0 = newest).
+  int rank;
+
+  // When this site's newest chapter came out (ms since the epoch). 0 = not known yet, -1 = looked for and the site doesn't say.
+  int latestAt;
+
   CatalogSource({
     required this.site,
     required this.url,
@@ -17,6 +26,8 @@ class CatalogSource {
     this.coverUrl = '',
     this.rating = 0,
     this.ratingCount = 0,
+    this.rank = unranked,
+    this.latestAt = 0,
     int? seenAt,
   }) : seenAt = seenAt ?? DateTime.now().millisecondsSinceEpoch;
 
@@ -28,6 +39,8 @@ class CatalogSource {
         't': seenAt,
         'r': rating,
         'rc': ratingCount,
+        'rk': rank,
+        'la': latestAt,
       };
 
   factory CatalogSource.fromJson(Map<String, dynamic> j) => CatalogSource(
@@ -38,6 +51,8 @@ class CatalogSource {
         seenAt: (j['t'] as num?)?.toInt(),
         rating: (j['r'] as num?)?.toDouble() ?? 0,
         ratingCount: (j['rc'] as num?)?.toInt() ?? 0,
+        rank: (j['rk'] as num?)?.toInt() ?? CatalogSource.unranked,
+        latestAt: (j['la'] as num?)?.toInt() ?? 0,
       );
 }
 
@@ -123,6 +138,44 @@ class CatalogEntry {
   }
 
   int get ratedSourceCount => sources.where((s) => s.rating > 0).length;
+
+  // Guessed gap between neighbours in a site's latest list, for sites that give no release time.
+  static const int _guessGapMs = 15 * 60 * 1000;
+
+  // Best guess of when this series' newest chapter came out. A site's own time wins; a site that only gives a position in its latest list is guessed from when it was last seen there, a bit earlier for every place down the list; with neither the series counts as 0 (unknown) and sorts last.
+  int get effectiveLatest {
+    var best = 0;
+    for (final s in sources) {
+      var t = s.latestAt;
+      if (t <= 0 && s.rank < CatalogSource.unranked) {
+        t = s.seenAt - s.rank * _guessGapMs;
+      }
+      if (t > best) best = t;
+    }
+    return best;
+  }
+
+  // Best (lowest) position this series holds in any site's latest-updates list. Series no list has placed yet come out as CatalogSource.unranked.
+  int get bestRank {
+    var best = CatalogSource.unranked;
+    for (final s in sources) {
+      if (s.rank < best) best = s.rank;
+    }
+    return best;
+  }
+
+  // The site that holds that best position, so equal ranks from different sites can be taken in turns.
+  String get bestRankSite {
+    var best = CatalogSource.unranked;
+    var site = '';
+    for (final s in sources) {
+      if (s.rank < best) {
+        best = s.rank;
+        site = s.site;
+      }
+    }
+    return site;
+  }
 
   // Wait 4 days after the first check, then 5, 6 and finally 7 while nothing new turns up.
   Duration get recheckAfter =>

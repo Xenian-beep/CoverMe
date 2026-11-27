@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 
@@ -25,7 +24,7 @@ const _typeOptions = ['manga', 'manhwa', 'manhua'];
 const _statusOptions = ['ongoing', 'completed', 'hiatus'];
 const _starOptions = [0.0, 3.0, 3.5, 4.0, 4.5];
 const _sortLabels = {
-  CatalogSort.recent: 'Recently updated',
+  CatalogSort.recent: 'Latest releases',
   CatalogSort.title: 'Title A–Z',
   CatalogSort.sources: 'Most sources',
   CatalogSort.added: 'Newly added',
@@ -93,7 +92,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   final Map<String, int> _pageBySearch = {};
 
   Timer? _debounce;
-  Timer? _growTimer;
+  int _topSeen = 0; // topUpdates value when the list on screen was built
   LibraryIndex? _libIndex; // rebuilt only when the library changes
 
   final Set<String> _fetchingRead = {};
@@ -103,16 +102,15 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void initState() {
     super.initState();
     UpdateCheckerService.libraryChanged.addListener(_onLibraryChanged);
-    _store.changes.addListener(_onCatalogChanged);
+    _store.topUpdates.addListener(_onTopUpdates);
     _init();
   }
 
   @override
   void dispose() {
     UpdateCheckerService.libraryChanged.removeListener(_onLibraryChanged);
-    _store.changes.removeListener(_onCatalogChanged);
+    _store.topUpdates.removeListener(_onTopUpdates);
     _debounce?.cancel();
-    _growTimer?.cancel();
     _searchController.dispose();
     _scroll.dispose();
     super.dispose();
@@ -123,30 +121,34 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     if (mounted) setState(() {});
   }
 
-  // New series arrive in the background: refresh the results at most every few seconds, and straight away when there is nothing on screen yet.
-  void _onCatalogChanged() {
+  // New releases reached the top of the lists in the background. The list on screen stays exactly as it is; only when nothing is shown yet does it fill in by itself.
+  void _onTopUpdates() {
     if (!mounted) return;
-    if (_growTimer?.isActive ?? false) return;
-    final wait = _ids.isEmpty ? Duration.zero : const Duration(seconds: 3);
-    _growTimer = Timer(wait, () {
-      if (mounted) _refreshResults();
-    });
+    if (_ids.isEmpty) {
+      _rebuild(page: 1);
+    } else {
+      setState(() {});
+    }
   }
 
-  // Re-runs the current search on what the catalogue has now, keeping the page I'm on.
-  void _refreshResults() {
+  // Runs the current search again on what the catalogue knows now and shows [page] of it. This is where the list on screen changes order, so a series that got a new chapter moves to its new place.
+  void _rebuild({required int page}) {
     final ids = _store.query(_query);
-    if (listEquals(ids, _ids)) return;
     setState(() {
       _ids = ids;
-      _page = _page.clamp(1, _pageCount).toInt();
+      _page = page.clamp(1, _pageCount).toInt();
+      _topSeen = _store.topUpdates.value;
     });
+    _pageBySearch[_query.signature] = _page;
+    _save();
+    if (_scroll.hasClients) _scroll.jumpTo(0);
     CatalogGrower.instance.setVisible(_pageIds());
   }
 
+  // Refresh: read the newest pages again, then show the list from page 1.
   Future<void> _refresh() async {
     await CatalogGrower.instance.refreshNow();
-    if (mounted) _refreshResults();
+    if (mounted) _rebuild(page: 1);
   }
 
   Future<void> _init() async {
@@ -223,20 +225,14 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       _query = q;
       _ids = ids;
       _page = remembered.clamp(1, _pageCount).toInt();
+      _topSeen = _store.topUpdates.value;
     });
     _save();
     CatalogGrower.instance.setVisible(_pageIds());
   }
 
-  void _goToPage(int p) {
-    final target = p.clamp(1, _pageCount).toInt();
-    if (target == _page) return;
-    setState(() => _page = target);
-    _pageBySearch[_query.signature] = target;
-    _save();
-    if (_scroll.hasClients) _scroll.jumpTo(0);
-    CatalogGrower.instance.setVisible(_pageIds());
-  }
+  // Going to another page also brings the list up to date, so the page I land on already reflects the newest releases.
+  void _goToPage(int p) => _rebuild(page: p);
 
   List<CatalogEntry> get _pageItems =>
       _store.pageOf(_ids, _page, size: _pageSize).items;
@@ -784,14 +780,27 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                     style: TextStyle(fontSize: 12, color: Colors.grey.shade600),
                   ),
                   const Spacer(),
-                  ValueListenableBuilder<String>(
-                    valueListenable: CatalogGrower.instance.status,
-                    builder: (context, status, _) => Text(
-                      status,
-                      style:
-                          TextStyle(fontSize: 11, color: Colors.grey.shade500),
+                  if (_store.topUpdates.value > _topSeen)
+                    GestureDetector(
+                      onTap: _refresh,
+                      child: Text(
+                        'New updates · tap to refresh',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                      ),
+                    )
+                  else
+                    ValueListenableBuilder<String>(
+                      valueListenable: CatalogGrower.instance.status,
+                      builder: (context, status, _) => Text(
+                        status,
+                        style: TextStyle(
+                            fontSize: 11, color: Colors.grey.shade500),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),

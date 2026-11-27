@@ -9,6 +9,7 @@ import '../services/scraper_service.dart';
 import '../services/series_matcher.dart';
 import 'catalog_entry.dart';
 import 'crawl_page.dart';
+import 'release_time.dart';
 import 'taxonomy.dart';
 
 // What one provider knows about one series, in raw form. The enricher runs
@@ -208,10 +209,26 @@ class MangaDexMeta {
         if (m is Map && m['id'] != null) m['id'].toString(),
     ]);
 
+    // The chapter MangaDex names as each title's newest upload, so the real release time can be read in one more request.
+    final latestChapter = <String, String>{};
+    for (final m in data) {
+      if (m is! Map || m['id'] == null) continue;
+      final a = m['attributes'];
+      final ch = a is Map ? a['latestUploadedChapter']?.toString() : null;
+      if (ch != null && ch.isNotEmpty) latestChapter[m['id'].toString()] = ch;
+    }
+    final times = await _chapterTimes(latestChapter.values.toList());
+
     final items = <ScrapedManga>[];
     for (final m in data) {
       final id = m is Map ? m['id']?.toString() : null;
-      final s = _scraped(m, site, displayName, rating: ratings[id] ?? 0);
+      final s = _scraped(
+        m,
+        site,
+        displayName,
+        rating: ratings[id] ?? 0,
+        latestAt: times[latestChapter[id]] ?? 0,
+      );
       if (s != null) items.add(s);
     }
     return CrawlPage(
@@ -220,6 +237,29 @@ class MangaDexMeta {
       totalPages: totalPages,
       totalResults: total,
     );
+  }
+
+  // Release time of up to 100 chapters in one request.
+  static Future<Map<String, int>> _chapterTimes(List<String> ids) async {
+    if (ids.isEmpty) return {};
+    final json = await _getJson(Uri.https(
+      _host,
+      '/chapter',
+      <String, dynamic>{'ids[]': ids, 'limit': '100'},
+    ));
+    final data = json is Map ? json['data'] : null;
+    if (data is! List) return {};
+
+    final out = <String, int>{};
+    for (final c in data) {
+      if (c is! Map) continue;
+      final attrs = c['attributes'];
+      if (attrs is! Map) continue;
+      final t = ReleaseTime.parse(
+          (attrs['publishAt'] ?? attrs['readableAt'] ?? '').toString());
+      if (t > 0) out[c['id'].toString()] = t;
+    }
+    return out;
   }
 
   // MangaDex rating (0-10) for up to 100 titles in one request.
@@ -248,6 +288,7 @@ class MangaDexMeta {
     String site,
     String displayName, {
     double rating = 0,
+    int latestAt = 0,
   }) {
     if (m is! Map) return null;
     final id = m['id']?.toString() ?? '';
@@ -284,6 +325,7 @@ class MangaDexMeta {
       status: meta.status,
       type: meta.type,
       rating: rating,
+      latestAt: latestAt,
     );
   }
 }

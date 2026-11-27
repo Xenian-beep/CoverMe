@@ -139,6 +139,11 @@ class CatalogStore {
   // Bumped after every flush so screens can refresh.
   final ValueNotifier<int> changes = ValueNotifier(0);
 
+  // Bumped once after a latest-updates sync that brought something new into the top of the lists (a new series or a new chapter). Discover compares it to the value it last showed, so it can offer a refresh without moving anything on its own.
+  final ValueNotifier<int> topUpdates = ValueNotifier(0);
+  static const int topWindow = 60;
+  int _pendingTop = 0;
+
   bool get isReady => _box != null;
   int get length => _byId.length;
   Iterable<CatalogEntry> get all => _byId.values;
@@ -239,7 +244,7 @@ class CatalogStore {
   //
   // [recencyRank] orders brand-new entries the way the site listed them:
   // 0 = top of the site's "latest" list, larger = further down.
-  CatalogEntry upsertScraped(ScrapedManga m, {int recencyRank = 0}) {
+  CatalogEntry upsertScraped(ScrapedManga m, {int recencyRank = 0, int? rank}) {
     var entry = _findFor(m);
     final isNew = entry == null;
     entry ??= CatalogEntry(
@@ -249,10 +254,35 @@ class CatalogStore {
     );
     if (isNew) _byId[entry.id] = entry;
 
-    _mergeScraped(entry, m);
+    final noteworthy = _mergeScraped(entry, m, rank);
+    if (rank != null && rank < topWindow && (isNew || noteworthy)) {
+      _pendingTop++;
+    }
     _index(entry);
     _dirty.add(entry.id);
     return entry;
+  }
+
+  // Called after a latest-updates read: tells listeners once if the top of the lists changed.
+  void publishTopUpdates() {
+    if (_pendingTop == 0) return;
+    _pendingTop = 0;
+    topUpdates.value++;
+  }
+
+  // After a site's newest [n] positions were read again, series of that site that held one of those positions but weren't in it any more drop below the block (their old order is kept).
+  void demoteUnseen(String site, Set<String> seen, int n) {
+    for (final e in _byId.values) {
+      if (seen.contains(e.id)) continue;
+      var changed = false;
+      for (final s in e.sources) {
+        if (s.site == site && s.rank < n) {
+          s.rank = n + s.rank;
+          changed = true;
+        }
+      }
+      if (changed) _dirty.add(e.id);
+    }
   }
 
   CatalogEntry? _findFor(ScrapedManga m) {
@@ -279,7 +309,9 @@ class CatalogStore {
     return m?.group(1) ?? '';
   }
 
-  void _mergeScraped(CatalogEntry e, ScrapedManga m) {
+  // Returns true when something the top of Discover cares about changed: a source reported a new latest chapter, or this series just moved into the newest block of its site's list.
+  bool _mergeScraped(CatalogEntry e, ScrapedManga m, int? rank) {
+    var noteworthy = false;
     if (e.title.isEmpty) e.title = m.title;
 
     final mdId = _mangadexIdOf(m.sourceUrl);
@@ -324,9 +356,17 @@ class CatalogStore {
         coverUrl: m.coverUrl,
         rating: m.rating,
         ratingCount: m.ratingCount,
+        rank: rank ?? CatalogSource.unranked,
+        latestAt: m.latestAt,
       ));
     } else {
       final s = existing.first;
+      var updated = false; // moved up its list or got a new chapter
+      if (rank != null) {
+        if (rank < topWindow && s.rank >= topWindow) noteworthy = true;
+        if (s.rank != CatalogSource.unranked && s.rank - rank >= 3) updated = true;
+        s.rank = rank;
+      }
       if (m.rating > 0) {
         s.rating = m.rating;
         s.ratingCount = m.ratingCount;
@@ -334,10 +374,19 @@ class CatalogStore {
       if (m.latestChapter.isNotEmpty && m.latestChapter != s.latestChapter) {
         s.latestChapter = m.latestChapter;
         e.activityAt = DateTime.now().millisecondsSinceEpoch;
+        noteworthy = true;
+        updated = true;
+      }
+      // The listing's own time wins; without one, a series that looks updated needs its time read again.
+      if (m.latestAt > 0) {
+        s.latestAt = m.latestAt;
+      } else if (updated) {
+        s.latestAt = 0;
       }
       if (s.coverUrl.isEmpty) s.coverUrl = m.coverUrl;
       s.seenAt = DateTime.now().millisecondsSinceEpoch;
     }
+    return noteworthy;
   }
 
   static bool _truncated(String d) => d.endsWith('…') || d.endsWith('...');
@@ -440,6 +489,20 @@ class CatalogStore {
       }
     }
     return count == 0 ? 0 : total / count;
+  }
+
+  // Sources of [site] in the newest block of its list that have no release time yet, newest first. Sources already tried without luck (-1) are left alone until they move up the list again.
+  List<(CatalogEntry, CatalogSource)> needingTime(String site, {int limit = 10}) {
+    final out = <(CatalogEntry, CatalogSource)>[];
+    for (final e in _byId.values) {
+      for (final s in e.sources) {
+        if (s.site == site && s.latestAt == 0 && s.rank < topWindow) {
+          out.add((e, s));
+        }
+      }
+    }
+    out.sort((a, b) => a.$2.rank.compareTo(b.$2.rank));
+    return out.take(limit).toList();
   }
 
   // Entries whose sources haven't been re-checked for a while: the ones on screen first, then whichever has waited longest.
@@ -554,7 +617,15 @@ class CatalogStore {
 
     switch (q.sort) {
       case CatalogSort.recent:
+        // Newest release first. A site's own timestamp is used when it gives one; otherwise the time is guessed from the series' place in the site's latest list.
+        final when = {for (final e in out) e.id: e.effectiveLatest};
         out.sort((a, b) {
+          final t = when[b.id]!.compareTo(when[a.id]!);
+          if (t != 0) return t;
+          final r = a.bestRank.compareTo(b.bestRank);
+          if (r != 0) return r;
+          final s = a.bestRankSite.compareTo(b.bestRankSite);
+          if (s != 0) return s;
           final c = b.activityAt.compareTo(a.activityAt);
           return c != 0 ? c : a.id.compareTo(b.id);
         });

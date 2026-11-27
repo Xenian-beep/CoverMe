@@ -17,6 +17,9 @@ class ScrapedManga {
   final double rating;
   final int ratingCount;
 
+  // When the newest chapter came out, in milliseconds since the epoch; 0 means the listing doesn't say.
+  final int latestAt;
+
   const ScrapedManga({
     required this.title,
     required this.coverUrl,
@@ -33,6 +36,7 @@ class ScrapedManga {
     this.referer = '',
     this.rating = 0,
     this.ratingCount = 0,
+    this.latestAt = 0,
   });
 }
 

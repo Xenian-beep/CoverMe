@@ -9,6 +9,7 @@ import 'astro_props.dart';
 import 'crawl_page.dart';
 import 'json_path.dart';
 import 'meta_providers.dart';
+import 'release_time.dart';
 
 export 'crawl_page.dart';
 
@@ -192,6 +193,7 @@ class SiteCrawler {
       referer: '${base.scheme}://${base.host}/',
       rating: _scaled(JsonPath.number(item, path('rating')), scale),
       ratingCount: JsonPath.number(item, path('ratingCount')).toInt(),
+      latestAt: ReleaseTime.parse(JsonPath.text(item, path('latestAt'))),
     );
   }
 
@@ -252,6 +254,16 @@ class SiteCrawler {
           ? ''
           : (item.querySelector(sel(key))?.text.trim() ?? '');
 
+      // A release time in the card: its text, or an attribute such as <time datetime="...">.
+      var latestAt = 0;
+      if (sel('timeSelector').isNotEmpty) {
+        final el = item.querySelector(sel('timeSelector'));
+        final raw = sel('timeAttribute').isNotEmpty
+            ? el?.attributes[sel('timeAttribute')]
+            : el?.text;
+        latestAt = ReleaseTime.parse(raw ?? '');
+      }
+
       out.add(ScrapedManga(
         title: title,
         coverUrl: coverUrl,
@@ -265,6 +277,7 @@ class SiteCrawler {
         type: text('typeSelector'),
         referer: referer,
         rating: _ratingFrom(text('ratingSelector'), scale),
+        latestAt: latestAt,
       ));
     }
     return out;
