@@ -24,6 +24,9 @@ class CatalogGrower with WidgetsBindingObserver {
   // Short text for the Discover screen. Empty means idle.
   final ValueNotifier<String> status = ValueNotifier('');
 
+  // Turns true once, when the first read of every site's newest pages after start-up is over (or couldn't be done, e.g. offline). Discover shows its first page when this happens.
+  final ValueNotifier<bool> latestReady = ValueNotifier(false);
+
   bool _started = false;
   bool _foreground = true;
   bool _looping = false;
@@ -46,7 +49,11 @@ class CatalogGrower with WidgetsBindingObserver {
   // Whatever the background task fetched and looked up while the app was closed is merged first, then the newest pages are read live.
   Future<void> _boot() async {
     await _drainBackground();
-    syncLatest();
+    try {
+      await syncLatest();
+    } finally {
+      latestReady.value = true;
+    }
     _wake();
   }
 

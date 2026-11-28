@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
@@ -92,6 +91,8 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   final Map<String, int> _pageBySearch = {};
 
   Timer? _debounce;
+  bool _initialised = false; // the first page has been built
+  bool _navigated = false; // I searched, filtered, changed page or scrolled
   int _topSeen = 0; // topUpdates value when the list on screen was built
   LibraryIndex? _libIndex; // rebuilt only when the library changes
 
@@ -103,6 +104,10 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     super.initState();
     UpdateCheckerService.libraryChanged.addListener(_onLibraryChanged);
     _store.topUpdates.addListener(_onTopUpdates);
+    CatalogGrower.instance.latestReady.addListener(_onLatestReady);
+    _scroll.addListener(() {
+      if (_scroll.hasClients && _scroll.offset > 80) _navigated = true;
+    });
     _init();
   }
 
@@ -110,6 +115,7 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void dispose() {
     UpdateCheckerService.libraryChanged.removeListener(_onLibraryChanged);
     _store.topUpdates.removeListener(_onTopUpdates);
+    CatalogGrower.instance.latestReady.removeListener(_onLatestReady);
     _debounce?.cancel();
     _searchController.dispose();
     _scroll.dispose();
@@ -119,6 +125,16 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
   void _onLibraryChanged() {
     _libIndex = null;
     if (mounted) setState(() {});
+  }
+
+  // The newest pages of every site are in. This is the one time the first page builds itself: if I haven't touched anything yet, it is replaced by the latest releases. After that it only changes when I refresh.
+  void _onLatestReady() {
+    if (!mounted || !CatalogGrower.instance.latestReady.value) return;
+    if (_initialised && !_navigated) {
+      _rebuild(page: 1);
+    } else {
+      setState(() {});
+    }
   }
 
   // New releases reached the top of the lists in the background. The list on screen stays exactly as it is; only when nothing is shown yet does it fill in by itself.
@@ -140,7 +156,6 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       _topSeen = _store.topUpdates.value;
     });
     _pageBySearch[_query.signature] = _page;
-    _save();
     if (_scroll.hasClients) _scroll.jumpTo(0);
     CatalogGrower.instance.setVisible(_pageIds());
   }
@@ -151,64 +166,13 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
     if (mounted) _rebuild(page: 1);
   }
 
+  // Opens on page 1 of the latest releases, like a fresh visit: no search, no filters, and not the page I was on last time. What is already in the catalogue shows at once; when the newest pages of every site have been read, page 1 is rebuilt from them (see [_onLatestReady]).
   Future<void> _init() async {
     await _store.init();
     if (!mounted) return;
-    final page = _restore();
-    _searchController.text = _query.text;
-    _applyQuery(_query, page: page);
+    _applyQuery(const CatalogQuery(), page: 1);
+    _initialised = true;
     CatalogGrower.instance.start();
-  }
-
-  // ---------- remembering where I was ----------
-
-  static Set<String> _set(dynamic v) =>
-      v is List ? v.map((e) => e.toString()).toSet() : <String>{};
-
-  // Restores the last search from disk. Returns the page it was on.
-  int _restore() {
-    final raw = _store.meta('discover');
-    if (raw == null) return 1;
-    try {
-      final j = jsonDecode(raw);
-      if (j is! Map) return 1;
-      _query = CatalogQuery(
-        text: (j['t'] ?? '').toString(),
-        genres: _set(j['g']),
-        excludeGenres: _set(j['x']),
-        types: _set(j['ty']),
-        statuses: _set(j['st']),
-        matchAllGenres: j['all'] == true,
-        includeUnknown: j['unk'] == true,
-        minStars: (j['ms'] as num?)?.toDouble() ?? 0,
-        sort: CatalogSort.values.firstWhere(
-          (s) => s.name == j['sort'],
-          orElse: () => CatalogSort.recent,
-        ),
-      );
-      return (j['p'] as num?)?.toInt() ?? 1;
-    } catch (_) {
-      return 1;
-    }
-  }
-
-  void _save() {
-    final q = _query;
-    _store.setMeta(
-      'discover',
-      jsonEncode({
-        't': q.text,
-        'g': q.genres.toList(),
-        'x': q.excludeGenres.toList(),
-        'ty': q.types.toList(),
-        'st': q.statuses.toList(),
-        'all': q.matchAllGenres,
-        'unk': q.includeUnknown,
-        'ms': q.minStars,
-        'sort': q.sort.name,
-        'p': _page,
-      }),
-    );
   }
 
   // ---------- searching and paging ----------
@@ -227,12 +191,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
       _page = remembered.clamp(1, _pageCount).toInt();
       _topSeen = _store.topUpdates.value;
     });
-    _save();
+    if (_initialised) _navigated = true;
     CatalogGrower.instance.setVisible(_pageIds());
   }
 
-  // Going to another page also brings the list up to date, so the page I land on already reflects the newest releases.
-  void _goToPage(int p) => _rebuild(page: p);
+  // Pages stay exactly as they were first loaded, so going back and forth never shows a series twice or skips one; the list only gets re-sorted on refresh. Reaching the last page adds what the catalogue has learned since (the older series the background crawl found), at the end only, so there is a next page to go to.
+  void _goToPage(int p) {
+    _navigated = true;
+    if (p >= _pageCount) _extendSnapshot();
+    setState(() => _page = p.clamp(1, _pageCount).toInt());
+    _pageBySearch[_query.signature] = _page;
+    if (_scroll.hasClients) _scroll.jumpTo(0);
+    CatalogGrower.instance.setVisible(_pageIds());
+  }
+
+  // Appends series that are new to the list and sort after its last one. Series that would land higher up (newly released ones) wait for a refresh. Only the latest-releases order grows this way; other sorts keep their list until the search changes.
+  void _extendSnapshot() {
+    if (_query.sort != CatalogSort.recent || _ids.isEmpty) return;
+    final fresh = _store.query(_query);
+    final known = _ids.toSet();
+    final from = fresh.indexOf(_ids.last);
+    final added = [
+      for (var i = from < 0 ? 0 : from + 1; i < fresh.length; i++)
+        if (!known.contains(fresh[i])) fresh[i],
+    ];
+    if (added.isNotEmpty) _ids = [..._ids, ...added];
+  }
 
   List<CatalogEntry> get _pageItems =>
       _store.pageOf(_ids, _page, size: _pageSize).items;
@@ -682,7 +666,20 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
         builder: (context, status, _) => Center(
           child: Padding(
             padding: const EdgeInsets.all(24),
-            child: Text(
+            child: !CatalogGrower.instance.latestReady.value &&
+                    _store.length == 0
+                ? const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(),
+                      SizedBox(height: 16),
+                      Text(
+                        'Loading the latest releases…',
+                        textAlign: TextAlign.center,
+                      ),
+                    ],
+                  )
+                : Text(
               _store.length == 0
                   ? (status.isNotEmpty
                       ? 'Finding series…\nThe first ones show up in a few seconds.'

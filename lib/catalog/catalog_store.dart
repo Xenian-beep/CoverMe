@@ -617,13 +617,13 @@ class CatalogStore {
 
     switch (q.sort) {
       case CatalogSort.recent:
-        // Newest release first. A site's own timestamp is used when it gives one; otherwise the time is guessed from the series' place in the site's latest list.
+        // Every site's latest list is read side by side, position by position: each site's newest series first, then each site's second, and so on. That way the top of the list is a mix of all the sources, however many series each one lists per page (a site with a 100-series page, or real release times, can't fill it alone). Within one position the freshest release goes first. Series no latest list has placed yet come last, newest guess first.
         final when = {for (final e in out) e.id: e.effectiveLatest};
         out.sort((a, b) {
-          final t = when[b.id]!.compareTo(when[a.id]!);
-          if (t != 0) return t;
           final r = a.bestRank.compareTo(b.bestRank);
           if (r != 0) return r;
+          final t = when[b.id]!.compareTo(when[a.id]!);
+          if (t != 0) return t;
           final s = a.bestRankSite.compareTo(b.bestRankSite);
           if (s != 0) return s;
           final c = b.activityAt.compareTo(a.activityAt);
