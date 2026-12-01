@@ -49,6 +49,10 @@ class Series extends HiveObject {
   @HiveField(13, defaultValue: '')
   String description;
 
+  // When I last opened a chapter or marked one read (ms since the epoch); 0 = never. Orders "Continue reading" on Home.
+  @HiveField(14, defaultValue: 0)
+  int lastReadAt;
+
   Series({
     required this.title,
     required this.coverUrl,
@@ -63,8 +67,11 @@ class Series extends HiveObject {
     this.coverHash = '',
     this.mirrors = '',
     this.description = '',
+    this.lastReadAt = 0,
     DateTime? addedDate,
   }) : addedDate = addedDate ?? DateTime.now();
+
+  bool get hasProgress => lastReadChapter.isNotEmpty;
 
   bool get hasUpdate =>
       lastKnownChapter.isNotEmpty && lastKnownChapter != lastReadChapter;

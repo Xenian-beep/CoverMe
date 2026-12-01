@@ -1,4 +1,5 @@
 import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 
 import 'catalog_enricher.dart';
@@ -8,7 +9,7 @@ import 'catalog_store.dart';
 import 'catalog_sync.dart';
 import 'source_finder.dart';
 
-// Keeps the catalogue current while the app is open. The moment it starts, then every few minutes and whenever the app comes back to the foreground, it reads the newest pages of every site, so Discover's first page is always the latest releases. In between it crawls one deeper page per site at a time, fills in genres/status/type (the series on screen first) and re-checks other sites for new sources. None of this moves anything on Discover by itself: the screen picks up the new order when the user refreshes or changes page. Pauses when the app goes to the background.
+// Keeps the catalogue current while the app is open. The moment it starts, then every few minutes and whenever the app comes back to the foreground, it reads the newest pages of every site, so Discover's first page is always the latest releases. In between it crawls one deeper page per site at a time, fills in genres/status/type (the series on screen first) and re-checks other sites for new sources. None of this moves anything on Discover by itself: the screen picks up the new order when the user refreshes or changes page. Pauses when the app goes to the background, where it hands the series still missing details to the background task (see EnrichHandoff) and picks up their results when it comes back.
 class CatalogGrower with WidgetsBindingObserver {
   CatalogGrower._();
   static final CatalogGrower instance = CatalogGrower._();
@@ -24,8 +25,12 @@ class CatalogGrower with WidgetsBindingObserver {
   // Short text for the Discover screen. Empty means idle.
   final ValueNotifier<String> status = ValueNotifier('');
 
-  // Turns true once, when the first read of every site's newest pages after start-up is over (or couldn't be done, e.g. offline). Discover shows its first page when this happens.
+  // False until the first read of the newest pages after launch is over (or has failed), then true for the rest of the session. Discover waits for it so its first page is the latest releases, not last session's.
   final ValueNotifier<bool> latestReady = ValueNotifier(false);
+
+  // The same moment as a future, for code that would rather await it.
+  final Completer<void> _firstLatest = Completer<void>();
+  Future<void> get firstLatest => _firstLatest.future;
 
   bool _started = false;
   bool _foreground = true;
@@ -46,24 +51,23 @@ class CatalogGrower with WidgetsBindingObserver {
     _boot();
   }
 
-  // Whatever the background task fetched and looked up while the app was closed is merged first, then the newest pages are read live.
+  // Whatever the background task fetched while the app was closed is merged first (new releases, then the details it looked up), then the newest pages are read live.
   Future<void> _boot() async {
-    await _drainBackground();
-    try {
-      await syncLatest();
-    } finally {
-      latestReady.value = true;
-    }
+    await _mergeBackgroundWork();
+    await syncLatest();
+    latestReady.value = true;
+    if (!_firstLatest.isCompleted) _firstLatest.complete();
     _wake();
   }
 
-  Future<void> _drainBackground() async {
+  // Each part is on its own, so a damaged file in one doesn't lose the other.
+  Future<void> _mergeBackgroundWork() async {
     try {
       await CatalogInbox.drain();
-      await EnrichHandoff.drain();
-    } catch (_) {
-      // A bad file from the background task must never stop the app.
-    }
+    } catch (_) {}
+    try {
+      await EnrichHandoff.apply();
+    } catch (_) {}
   }
 
   @override
@@ -71,18 +75,24 @@ class CatalogGrower with WidgetsBindingObserver {
     _foreground = state == AppLifecycleState.resumed;
     if (_foreground) {
       _emptyRounds = 0;
-      _drainBackground().then((_) {
+      _mergeBackgroundWork().then((_) {
         if (DateTime.now().difference(_lastLatest) > _resumeAfter) syncLatest();
         _wake();
       });
-    } else {
-      // Leave the entries that still need details for the background task.
-      EnrichHandoff.writeQueue();
+    } else if (state == AppLifecycleState.paused) {
+      // Leaving the screen: the background task takes over the lookups.
+      unawaited(_handOver());
     }
   }
 
   // The series on the current page get their details looked up first.
   void setVisible(List<String> ids) => _visible = ids;
+
+  Future<void> _handOver() async {
+    try {
+      await EnrichHandoff.writeQueue(priorityIds: _visible);
+    } catch (_) {}
+  }
 
   // Re-reads the newest pages of every site. Waits for a crawl in progress, and does nothing if another read of the newest pages is already running.
   Future<void> syncLatest() async {
@@ -94,8 +104,9 @@ class CatalogGrower with WidgetsBindingObserver {
       while (CatalogSync.instance.running) {
         await Future.delayed(const Duration(milliseconds: 300));
       }
-      await CatalogSync.instance.run(freshPages: 2, deepPages: 0);
+      final r = await CatalogSync.instance.run(freshPages: 2, deepPages: 0);
       _lastLatest = DateTime.now();
+      if (r.pagesFetched > 0) await CatalogStore.instance.markLatest();
     } finally {
       _latestRunning = false;
       status.value = '';
@@ -139,9 +150,11 @@ class CatalogGrower with WidgetsBindingObserver {
         final enrich = await CatalogEnricher.instance.run(
           limit: 8,
           siteLimit: 3,
-          searchLimit: 2,
           priorityIds: _visible,
         );
+
+        // Release times for the series near the top of sites that don't list them.
+        await CatalogSync.instance.probeTimes();
 
         // A few series per round whose sources are due for another look; nothing is removed when no new source turns up.
         final store = CatalogStore.instance;
@@ -166,8 +179,6 @@ class CatalogGrower with WidgetsBindingObserver {
     } finally {
       if (!_latestRunning) status.value = '';
       _looping = false;
-      // The app may be killed without a pause event: keep the queue current.
-      if (_foreground) EnrichHandoff.writeQueue();
     }
   }
 }

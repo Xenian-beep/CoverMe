@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:hive/hive.dart';
 
 import '../models/scraped_manga.dart';
+import '../services/scraper_service.dart';
 import '../services/series_matcher.dart';
 import 'catalog_entry.dart';
 import 'taxonomy.dart';
@@ -211,6 +212,14 @@ class CatalogStore {
   }
 
   // ---------- small key/value store for crawl cursors etc. ----------
+
+  // When the newest pages of the sites were last read successfully (ms since the epoch, 0 = never).
+  int get lastLatestAt => int.tryParse(meta('latestAt') ?? '') ?? 0;
+
+  Future<void> markLatest([int? at]) async {
+    final t = at ?? DateTime.now().millisecondsSinceEpoch;
+    if (t > lastLatestAt) await setMeta('latestAt', '$t');
+  }
 
   String? meta(String key) => _meta?.get(key);
 
@@ -617,18 +626,58 @@ class CatalogStore {
 
     switch (q.sort) {
       case CatalogSort.recent:
-        // Every site's latest list is read side by side, position by position: each site's newest series first, then each site's second, and so on. That way the top of the list is a mix of all the sources, however many series each one lists per page (a site with a 100-series page, or real release times, can't fill it alone). Within one position the freshest release goes first. Series no latest list has placed yet come last, newest guess first.
-        final when = {for (final e in out) e.id: e.effectiveLatest};
-        out.sort((a, b) {
-          final r = a.bestRank.compareTo(b.bestRank);
-          if (r != 0) return r;
-          final t = when[b.id]!.compareTo(when[a.id]!);
-          if (t != 0) return t;
-          final s = a.bestRankSite.compareTo(b.bestRankSite);
-          if (s != 0) return s;
+        // The combined latest feed: each site's own newest-first list, taken in turns, so page 1 holds every site's newest releases instead of whichever site uploads most often. Series no site has placed yet follow at the end.
+        final siteIndex = {
+          for (var i = 0; i < ScraperService.supportedSites.length; i++)
+            ScraperService.supportedSites[i]: i,
+        };
+        final groups = <String, List<CatalogEntry>>{};
+        final unplaced = <CatalogEntry>[];
+        for (final e in out) {
+          final site = e.feedSource?.site ?? '';
+          if (site.isEmpty) {
+            unplaced.add(e);
+          } else {
+            (groups[site] ??= []).add(e);
+          }
+        }
+
+        // Inside one site: by its own list position, or by newest time for a site that gives times but no order.
+        int withinSite(CatalogEntry a, CatalogEntry b) {
+          final sa = a.feedSource!, sb = b.feedSource!;
+          final ra = sa.rank < CatalogSource.unranked;
+          final rb = sb.rank < CatalogSource.unranked;
+          if (ra != rb) return ra ? -1 : 1;
+          final c = ra ? sa.rank.compareTo(sb.rank) : sb.latestAt.compareTo(sa.latestAt);
+          return c != 0 ? c : a.id.compareTo(b.id);
+        }
+
+        for (final g in groups.values) {
+          g.sort(withinSite);
+        }
+        final siteOrder = groups.keys.toList()
+          ..sort((a, b) => (siteIndex[a] ?? 999).compareTo(siteIndex[b] ?? 999));
+
+        final merged = <CatalogEntry>[];
+        for (var i = 0;; i++) {
+          var any = false;
+          for (final site in siteOrder) {
+            final g = groups[site]!;
+            if (i < g.length) {
+              merged.add(g[i]);
+              any = true;
+            }
+          }
+          if (!any) break;
+        }
+        unplaced.sort((a, b) {
           final c = b.activityAt.compareTo(a.activityAt);
           return c != 0 ? c : a.id.compareTo(b.id);
         });
+        out
+          ..clear()
+          ..addAll(merged)
+          ..addAll(unplaced);
       case CatalogSort.title:
         out.sort((a, b) {
           final c = byTitle(a, b);

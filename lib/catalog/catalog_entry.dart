@@ -155,6 +155,23 @@ class CatalogEntry {
     return best;
   }
 
+  // The source that places this series in the combined latest feed: where it ranks best in its site's latest list; for a site that gives times but no order, the source with the newest time. Null when no site has placed it yet.
+  CatalogSource? get feedSource {
+    CatalogSource? best;
+    for (final s in sources) {
+      if (s.rank < CatalogSource.unranked && (best == null || s.rank < best.rank)) {
+        best = s;
+      }
+    }
+    if (best != null) return best;
+    for (final s in sources) {
+      if (s.latestAt > 0 && (best == null || s.latestAt > best.latestAt)) {
+        best = s;
+      }
+    }
+    return best;
+  }
+
   // Best (lowest) position this series holds in any site's latest-updates list. Series no list has placed yet come out as CatalogSource.unranked.
   int get bestRank {
     var best = CatalogSource.unranked;

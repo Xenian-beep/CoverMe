@@ -23,7 +23,7 @@ class CatalogSync {
 
   static const Duration _delay = Duration(milliseconds: 700);
 
-  // Series pages opened per site and run to read a release time the listing doesn't give.
+  // Series pages opened per site and round to read a release time the listing doesn't give.
   static const int _probesPerRun = 10;
 
   bool _running = false;
@@ -64,6 +64,21 @@ class CatalogSync {
     }
 
     return SyncResult(pages, seen, store.length - before, failed);
+  }
+
+  // Sites that don't put a release time in their listing: reads the newest chapter's time from the series page, a few per site, for series near the top of their list. Run in the background, never on the way to showing page 1. A page that gives nothing is marked (-1) so it isn't asked again until the series moves up its list.
+  Future<void> probeTimes() async {
+    final store = CatalogStore.instance;
+    for (final site in ScraperService.supportedSites) {
+      if (!TimeProbe.canProbe(site)) continue;
+      for (final (entry, src) in store.needingTime(site, limit: _probesPerRun)) {
+        final t = await TimeProbe.read(src);
+        src.latestAt = t > 0 ? t : -1;
+        store.touch(entry);
+        await Future.delayed(_delay);
+      }
+    }
+    await store.flush();
   }
 
   // Applies a newest block that was fetched earlier (by the background task, through the inbox file) exactly as reading the site's newest pages live would.
@@ -147,18 +162,6 @@ class CatalogSync {
       topItems = seen;
     }
     if (ranked && topItems > 0) store.demoteUnseen(site, top, topItems);
-
-    // Sites that don't put a release time in their listing: read the newest chapter's time from the series page, a few per run. A page that gives nothing is marked (-1) so it isn't asked again until the series moves up its list.
-    if (ranked && topItems > 0 && TimeProbe.canProbe(site)) {
-      for (final (entry, src) in store.needingTime(site, limit: _probesPerRun)) {
-        onProgress?.call('$site: release time for ${entry.title}');
-        final t = await TimeProbe.read(src);
-        src.latestAt = t > 0 ? t : -1;
-        store.touch(entry);
-        await Future.delayed(_delay);
-      }
-      await store.flush();
-    }
 
     // 2. deeper crawl, resuming where the last run stopped
     var cursor = int.tryParse(store.meta('cursor:$site') ?? '') ?? 0;

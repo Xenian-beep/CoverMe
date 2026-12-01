@@ -248,6 +248,17 @@ class SiteCrawler {
             .replaceFirst(RegExp(r'^\s*chapter\s*', caseSensitive: false), '')
             .trim();
         chapterUrl = resolve(el?.attributes['href'] ?? '');
+
+        // Some cards only carry the chapter number inside the link: read it from the href.
+        if (sel('chapterHrefPattern').isNotEmpty) {
+          try {
+            final m = RegExp(sel('chapterHrefPattern'))
+                .firstMatch(el?.attributes['href'] ?? '');
+            if (m != null && m.groupCount >= 1) latestChapter = m.group(1) ?? '';
+          } catch (_) {
+            // bad pattern in the gist: keep the link text
+          }
+        }
       }
 
       String text(String key) => sel(key).isEmpty

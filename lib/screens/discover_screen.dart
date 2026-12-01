@@ -617,32 +617,32 @@ class _DiscoverScreenState extends State<DiscoverScreen> {
                             onPressed: isAdding ? null : () => _add(e),
                             visualDensity: VisualDensity.compact,
                           )
-                        else ...[
+                                                else ...[
                           IconButton(
                             icon: Icon(
-                              matched.isFavourite
-                                  ? Icons.favorite
-                                  : Icons.favorite_border,
-                              color:
-                                  matched.isFavourite ? Colors.redAccent : null,
+                              matched.isFavourite ? Icons.favorite : Icons.favorite_border,
+                              color: matched.isFavourite ? Colors.redAccent : null,
                               size: 20,
                             ),
+                            tooltip: matched.isFavourite ? 'Remove from favourites' : 'Add to favourites',
                             onPressed: () {
-                              matched.isFavourite = !matched.isFavourite;
+                              setState(() => matched.isFavourite = !matched.isFavourite);
                               matched.save();
                             },
                             visualDensity: VisualDensity.compact,
                           ),
                           IconButton(
                             icon: Icon(
-                              matched.isFollowing
-                                  ? Icons.bookmark
-                                  : Icons.bookmark_border,
+                              matched.isFollowing ? Icons.notifications_active : Icons.notifications_none,
                               size: 20,
                             ),
+                            tooltip: matched.isFollowing ? 'Stop new-chapter alerts' : 'Get new-chapter alerts',
                             onPressed: () {
-                              matched.isFollowing = !matched.isFollowing;
+                              setState(() => matched.isFollowing = !matched.isFollowing);
                               matched.save();
+                              _toast(matched.isFollowing
+                                  ? 'You\'ll be alerted about new chapters'
+                                  : 'New-chapter alerts off');
                             },
                             visualDensity: VisualDensity.compact,
                           ),

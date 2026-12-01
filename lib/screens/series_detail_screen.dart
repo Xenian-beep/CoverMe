@@ -178,16 +178,18 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
 
   void _markProgress(ChapterGroup g) {
     final s = _series;
-    final value = g.value;
-    if (s == null || value == null) return;
+    if (s == null) return;
 
+    final value = g.value;
     final current = double.tryParse(normalizeChapter(s.lastReadChapter));
-    if (current == null || value > current) {
-      setState(() {
+    setState(() {
+      if (value != null && (current == null || value > current)) {
         s.lastReadChapter = g.number;
-        s.save();
-      });
-    }
+      }
+      // Opening any chapter counts as reading, even one I'd already read: it puts the series first on Home's "Continue reading".
+      s.lastReadAt = DateTime.now().millisecondsSinceEpoch;
+      s.save();
+    });
   }
 
   Future<void> _openChapter(ChapterGroup g, ChapterVersion v) async {
@@ -329,6 +331,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
     if (s == null) return;
     setState(() {
       s.lastReadChapter = s.lastKnownChapter;
+      s.lastReadAt = DateTime.now().millisecondsSinceEpoch;
       s.save();
     });
   }
@@ -494,6 +497,7 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
           )
         else ...[
           IconButton(
+            tooltip: s.isFavourite ? 'Remove from favourites' : 'Add to favourites',
             icon: Icon(
               s.isFavourite ? Icons.favorite : Icons.favorite_border,
               color: s.isFavourite ? Colors.redAccent : null,
@@ -504,7 +508,8 @@ class _SeriesDetailScreenState extends State<SeriesDetailScreen> {
             }),
           ),
           IconButton(
-            icon: Icon(s.isFollowing ? Icons.bookmark : Icons.bookmark_border),
+            tooltip: s.isFollowing ? 'Stop new-chapter alerts' : 'Get new-chapter alerts',
+            icon: Icon(s.isFollowing ? Icons.notifications_active : Icons.notifications_none),
             onPressed: () => setState(() {
               s.isFollowing = !s.isFollowing;
               s.save();

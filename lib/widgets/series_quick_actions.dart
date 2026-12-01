@@ -47,6 +47,7 @@ Future<void> showSeriesQuickActions(
                 title: Text('Mark Ch. ${series.lastKnownChapter} as read'),
                 onTap: () {
                   series.lastReadChapter = series.lastKnownChapter;
+                  series.lastReadAt = DateTime.now().millisecondsSinceEpoch;
                   series.save();
                   close();
                 },

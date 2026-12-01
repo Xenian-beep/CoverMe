@@ -2,9 +2,10 @@ import 'package:flutter/material.dart';
 
 import '../main.dart';
 import '../models/series.dart';
+import '../services/scraper_service.dart';
 import '../services/services_repository.dart';
 import '../services/update_checker_service.dart';
-import '../widgets/new_chapters_shelf.dart';
+import '../widgets/home_shelf.dart';
 import '../widgets/series_card.dart';
 import '../widgets/series_grid_tile.dart';
 import '../widgets/series_quick_actions.dart';
@@ -110,6 +111,96 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return true;
     }).toList();
     return sortSeries(list, _sort);
+  }
+
+  // ---------- shelves ----------
+
+  double? _num(String raw) => double.tryParse(normalizeChapter(raw));
+
+  String _siteName(Series s) {
+    if (s.sourceSite.isEmpty) return '';
+    return (ScraperService.getSiteConfig(s.sourceSite)?['displayName'] ?? '')
+        .toString();
+  }
+
+  // How many chapters are out that I haven't read. Only known when both numbers are plain; 0 otherwise.
+  int _behind(Series s) {
+    final known = _num(s.lastKnownChapter);
+    final read = _num(s.lastReadChapter);
+    if (known == null || read == null || known <= read) return 0;
+    return (known - read).ceil().clamp(1, 999).toInt();
+  }
+
+  // How far through the series I am, as far as the numbers show.
+  double? _progress(Series s) {
+    final known = _num(s.lastKnownChapter);
+    final read = _num(s.lastReadChapter);
+    if (known == null || read == null || known <= 0) return null;
+    return (read / known).clamp(0.0, 1.0).toDouble();
+  }
+
+  int _byTitle(Series a, Series b) =>
+      a.title.toLowerCase().compareTo(b.title.toLowerCase());
+
+  // Series I've started, the one I read last first.
+  List<ShelfItem> _continueItems(List<Series> all) {
+    final list = all.where((s) => s.hasProgress).toList()
+      ..sort((a, b) {
+        final t = b.lastReadAt.compareTo(a.lastReadAt);
+        return t != 0 ? t : b.addedDate.compareTo(a.addedDate);
+      });
+
+    return [
+      for (final s in list)
+        ShelfItem(
+          s,
+          badge: 'Ch. ${normalizeChapter(s.lastReadChapter)}',
+          chip: _behind(s) > 0 ? '+${_behind(s)}' : '',
+          caption: s.hasUpdate
+              ? 'Ch. ${normalizeChapter(s.lastKnownChapter)} is out'
+              : 'Up to date',
+          progress: _progress(s),
+        ),
+    ];
+  }
+
+  // Series with a chapter I haven't read; the ones I read most recently first.
+  List<ShelfItem> _newItems(List<Series> updated) {
+    final list = [...updated]..sort((a, b) {
+        final t = b.lastReadAt.compareTo(a.lastReadAt);
+        return t != 0 ? t : _byTitle(a, b);
+      });
+
+    return [
+      for (final s in list)
+        ShelfItem(
+          s,
+          badge: 'Ch. ${normalizeChapter(s.lastKnownChapter)}',
+          chip: _behind(s) > 0 ? '+${_behind(s)}' : 'NEW',
+          caption: _siteName(s),
+        ),
+    ];
+  }
+
+  // Favourites, the ones with something new first.
+  List<ShelfItem> _favouriteItems(List<Series> all) {
+    final list = all.where((s) => s.isFavourite).toList()
+      ..sort((a, b) {
+        final u = (b.hasUpdate ? 1 : 0) - (a.hasUpdate ? 1 : 0);
+        return u != 0 ? u : _byTitle(a, b);
+      });
+
+    return [
+      for (final s in list)
+        ShelfItem(
+          s,
+          badge: s.lastKnownChapter.isEmpty
+              ? ''
+              : 'Ch. ${normalizeChapter(s.lastKnownChapter)}',
+          chip: s.hasUpdate ? 'NEW' : '',
+          caption: _siteName(s),
+        ),
+    ];
   }
 
   // ---------- UI pieces ----------
@@ -288,6 +379,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final updated = sortSeries(all.where((s) => s.hasUpdate).toList(),
         SortOption.titleAsc);
     final visible = _visible(all);
+    final continueItems = _continueItems(all);
+    final favouriteItems = _favouriteItems(all);
 
     final categories = <String>{
       for (final s in all)
@@ -357,18 +450,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       bottom: _refreshBar(),
                       actions: _appBarActions(),
                     ),
-                  if (showBanner)
+                  if (showBanner) ...[
+                    SliverToBoxAdapter(
+                      child: HomeShelf(
+                        title: 'Continue reading',
+                        items: continueItems,
+                        onOpen: _open,
+                        onLongPress: _showActions,
+                      ),
+                    ),
                     SliverToBoxAdapter(
                       child: updated.isEmpty
                           ? _buildCaughtUp(context, all.length)
-                          : NewChaptersShelf(
-                              series: updated,
+                          : HomeShelf(
+                              title: 'New chapters',
+                              items: _newItems(updated),
                               onOpen: _open,
                               onLongPress: _showActions,
                               onSeeAll: () =>
                                   setState(() => _filter = LibraryFilter.updates),
                             ),
                     ),
+                    SliverToBoxAdapter(
+                      child: HomeShelf(
+                        title: 'Favourites',
+                        items: favouriteItems,
+                        onOpen: _open,
+                        onLongPress: _showActions,
+                        onSeeAll: () =>
+                            setState(() => _filter = LibraryFilter.favourites),
+                      ),
+                    ),
+                  ],
                   SliverToBoxAdapter(
                     child: _buildLibraryHeader(context, visible.length, all.length),
                   ),

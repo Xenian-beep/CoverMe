@@ -37,6 +37,8 @@ void main() async {
       frequency: const Duration(hours: 1),
       constraints: Constraints(networkType: NetworkType.connected),
     );
+    await Workmanager().registerOneOffTask('enrich-test', updateCheckTask,
+    initialDelay: const Duration(minutes: 1));
 
     // For testing, uncomment to run one background check right away
     // instead of waiting for the interval:
