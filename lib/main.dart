@@ -37,19 +37,14 @@ void main() async {
       frequency: const Duration(hours: 1),
       constraints: Constraints(networkType: NetworkType.connected),
     );
-    await Workmanager().registerOneOffTask('enrich-test', updateCheckTask,
-    initialDelay: const Duration(minutes: 1));
-
-    // For testing, uncomment to run one background check right away
-    // instead of waiting for the interval:
-    // await Workmanager().registerOneOffTask('chapter-update-test', updateCheckTask);
+    
   }
 
-  runApp(const MangaTrackerApp());
+  runApp(const CoverMeApp());
 }
 
-class MangaTrackerApp extends StatelessWidget {
-  const MangaTrackerApp({super.key});
+class CoverMeApp extends StatelessWidget {
+  const CoverMeApp({super.key});
 
   @override
   Widget build(BuildContext context) {
@@ -57,7 +52,7 @@ class MangaTrackerApp extends StatelessWidget {
       valueListenable: themeModeNotifier,
       builder: (context, mode, _) {
         return MaterialApp(
-          title: 'Manga Tracker',
+          title: 'CoverMe',
           theme: AppTheme.light,
           darkTheme: AppTheme.dark,
           themeMode: mode,

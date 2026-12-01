@@ -12,7 +12,7 @@ class MdTag {
 class MangaDexService {
   static const String _host = 'api.mangadex.org';
   static const Map<String, String> _headers = {
-    'User-Agent': 'MangaTracker/1.0 (personal learning project)',
+    'User-Agent': 'CoverMe/1.0.0',
   };
   static const Map<String, List<String>> _typeLangs = {
     'manga': ['ja'],

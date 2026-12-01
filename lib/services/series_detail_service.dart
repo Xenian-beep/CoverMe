@@ -21,7 +21,7 @@ class SeriesInfo {
 
 class SeriesDetailService {
   static const Map<String, String> _mdHeaders = {
-    'User-Agent': 'MangaTracker/1.0 (personal learning project)',
+    'User-Agent': 'CoverMe/1.0.0',
   };
 
   static Future<dynamic> _getJson(Uri uri, Map<String, String> headers) async {

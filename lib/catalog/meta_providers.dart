@@ -89,7 +89,7 @@ String _stripHtml(String s) => s
 class MangaDexMeta {
   static const String _host = 'api.mangadex.org';
   static const Map<String, String> _headers = {
-    'User-Agent': 'MangaTracker/1.0 (personal learning project)',
+    'User-Agent': 'CoverMe/1.0.0',
   };
   static const Duration _gap = Duration(milliseconds: 350);
   static DateTime _last = DateTime.fromMillisecondsSinceEpoch(0);

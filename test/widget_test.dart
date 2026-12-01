@@ -2,8 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:hive_flutter/hive_flutter.dart';
-import 'package:manga_tracker/models/series.dart';
-import 'package:manga_tracker/screens/home_screen.dart';
+import 'package:coverme/models/series.dart';
+import 'package:coverme/screens/home_screen.dart';
 
 void main() {
   setUpAll(() async {
