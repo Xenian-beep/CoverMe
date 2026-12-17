@@ -30,7 +30,10 @@ void callbackDispatcher() {
       // Never write to boxes the main isolate also uses.
       ScraperConfigService.writeCache = false;
 
-      await NotificationService.init();
+      // If notifications can't be set up, the chapter check and the catalogue work still run.
+      try {
+        await NotificationService.init();
+      } catch (_) {}
       await UpdateCheckerService.backgroundCheck(
         seriesBox.values.toList(),
         notifBox,

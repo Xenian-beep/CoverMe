@@ -13,7 +13,7 @@ import 'release_time.dart';
 
 export 'crawl_page.dart';
 
-// Reads one page of a site's browse list, using the "browse" block of the gist (plus "listing" for HTML cards). Four shapes: mode "html" (the URL returns the listing page itself), "jsonHtml" (JSON whose htmlField holds the card markup, like Mgeko), "astro" (the data sits in an Astro island's props, like Asura) and "json" (a plain JSON API).
+// Reads one page of a site's browse list, using the "browse" block of the gist (plus "listing" for HTML cards). Five shapes: mode "html" (the URL returns the listing page itself), "jsonHtml" (JSON whose htmlField holds the card markup, like Mgeko), "astro" (the data sits in an Astro island's props, like Asura), "nextdata" (the data sits in a Next.js page's __NEXT_DATA__ script, like Flame) and "json" (a plain JSON API). "singlePage": true marks a listing that has no pages: page 1 is read, every later page counts as past the end.
 class SiteCrawler {
   static const Map<String, String> _headers = {
     'User-Agent': 'Mozilla/5.0',
@@ -43,6 +43,11 @@ class SiteCrawler {
 
     final tpl = (template ?? browse['urlTemplate'])?.toString() ?? '';
     if (tpl.isEmpty) return null;
+
+    // A list that comes in one piece (and ignores ?page=): everything after page 1 is the end.
+    if (template == null && browse['singlePage'] == true && page > 1) {
+      return CrawlPage(items: const [], page: page);
+    }
 
     var url = tpl.replaceAll('{page}', '$page');
     vars.forEach((k, v) {
@@ -80,6 +85,16 @@ class SiteCrawler {
       if (mode == 'json') {
         return _fromItems(
             jsonDecode(body), browse, uri, site, displayName, scale, page);
+      }
+
+      if (mode == 'nextdata') {
+        final m = RegExp(
+          r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>',
+          dotAll: true,
+        ).firstMatch(body);
+        if (m == null) return null;
+        return _fromItems(
+            jsonDecode(m.group(1)!), browse, uri, site, displayName, scale, page);
       }
 
       if (mode == 'jsonHtml') {
@@ -162,6 +177,22 @@ class SiteCrawler {
     );
   }
 
+  // A field spec is either a path ("genres.*.name") or a template with paths in braces ("https://site/series/{slug}"), for values the data only has in pieces. A template with any piece missing gives nothing.
+  static String _text(dynamic item, String spec) {
+    if (!spec.contains('{')) return JsonPath.text(item, spec);
+    var missing = false;
+    final out = spec.replaceAllMapped(RegExp(r'\{([^}]+)\}'), (m) {
+      final v = JsonPath.text(item, m.group(1)!);
+      if (v.isEmpty) missing = true;
+      return v;
+    });
+    return missing ? '' : out;
+  }
+
+  // "42.00" -> "42" (some sites store chapter numbers as decimals).
+  static String _chapterNumber(String raw) =>
+      raw.replaceFirst(RegExp(r'\.0+$'), '');
+
   static ScrapedManga? _fromFields(
     dynamic item,
     Map f,
@@ -173,27 +204,27 @@ class SiteCrawler {
     String path(String key) => (f[key] ?? '').toString();
     String resolve(String raw) => raw.isEmpty ? '' : base.resolve(raw).toString();
 
-    final title = JsonPath.text(item, path('title'));
-    final url = resolve(JsonPath.text(item, path('url')));
+    final title = _text(item, path('title'));
+    final url = resolve(_text(item, path('url')));
     if (title.isEmpty || url.isEmpty) return null;
 
     return ScrapedManga(
       title: title,
-      coverUrl: resolve(JsonPath.text(item, path('cover'))),
+      coverUrl: resolve(_text(item, path('cover'))),
       sourceUrl: url,
       chapterUrl: url,
-      latestChapter: JsonPath.text(item, path('latestChapter')),
-      description: JsonPath.text(item, path('description')),
+      latestChapter: _chapterNumber(_text(item, path('latestChapter'))),
+      description: _text(item, path('description')),
       sourceSite: site,
       sourceDisplayName: displayName,
       altTitles: JsonPath.strings(item, path('altTitles')),
       genres: JsonPath.strings(item, path('genres')),
-      status: JsonPath.text(item, path('status')),
-      type: JsonPath.text(item, path('type')),
+      status: _text(item, path('status')),
+      type: _text(item, path('type')),
       referer: '${base.scheme}://${base.host}/',
       rating: _scaled(JsonPath.number(item, path('rating')), scale),
       ratingCount: JsonPath.number(item, path('ratingCount')).toInt(),
-      latestAt: ReleaseTime.parse(JsonPath.text(item, path('latestAt'))),
+      latestAt: ReleaseTime.parse(_text(item, path('latestAt'))),
     );
   }
 
@@ -230,7 +261,12 @@ class SiteCrawler {
       final title = (fromAttr != null && fromAttr.isNotEmpty)
           ? fromAttr
           : titleEl.text.trim();
-      final sourceUrl = resolve(titleEl.attributes['href'] ?? '');
+      // The link can be a different element from the title (e.g. a title inside a link that also holds an alternate name).
+      final linkEl =
+          sel('urlSelector').isEmpty ? titleEl : item.querySelector(sel('urlSelector'));
+      var sourceUrl = resolve(linkEl?.attributes['href'] ?? '');
+      // "stripQuery": drop tracking parameters such as ?ref=browse so the same series always has one address.
+      if (listing['stripQuery'] == true) sourceUrl = sourceUrl.split('?').first;
       if (title.isEmpty || sourceUrl.isEmpty) continue;
 
       var coverUrl = '';

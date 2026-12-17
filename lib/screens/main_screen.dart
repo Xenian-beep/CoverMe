@@ -26,7 +26,15 @@ class _MainScreenState extends State<MainScreen> {
         index: _selectedIndex,
         children: _screens,
       ),
-      bottomNavigationBar: NavigationBar(
+      // The default Material 3 bar is 80 high; 64 keeps the labels and gives the space back.
+      bottomNavigationBar: NavigationBarTheme(
+        data: const NavigationBarThemeData(
+          height: 64,
+          labelTextStyle: WidgetStatePropertyAll(
+            TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+          ),
+        ),
+        child: NavigationBar(
         selectedIndex: _selectedIndex,
         onDestinationSelected: (index) => setState(() => _selectedIndex = index),
         destinations: const [
@@ -46,6 +54,7 @@ class _MainScreenState extends State<MainScreen> {
             label: 'Discover',
           ),
         ],
+        ),
       ),
     );
   }

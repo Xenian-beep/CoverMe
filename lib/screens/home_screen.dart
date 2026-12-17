@@ -419,7 +419,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       // With an empty library there is nothing to scroll, so a plain bar will do.
       appBar: all.isEmpty
           ? AppBar(
-              title: const Text('Library'),
+              title: const Text('CoverMe'),
               bottom: _refreshBar(),
               actions: _appBarActions(search: false),
             )
@@ -443,10 +443,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       actions: _appBarActions(),
                     )
                   else
-                    SliverAppBar.medium(
+                    SliverAppBar(
                       floating: true,
                       snap: true,
-                      title: const Text('Library'),
+                      title: const Text('CoverMe'),
                       bottom: _refreshBar(),
                       actions: _appBarActions(),
                     ),

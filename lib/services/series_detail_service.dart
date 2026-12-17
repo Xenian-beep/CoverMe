@@ -36,6 +36,23 @@ class SeriesDetailService {
     }
   }
 
+  // The JSON a Next.js page carries in its __NEXT_DATA__ script.
+  static Future<dynamic> _getNextData(Uri uri, Map<String, String> headers) async {
+    try {
+      final res = await http
+          .get(uri, headers: headers)
+          .timeout(const Duration(seconds: 15));
+      if (res.statusCode != 200) return null;
+      final m = RegExp(
+        r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>',
+        dotAll: true,
+      ).firstMatch(utf8.decode(res.bodyBytes, allowMalformed: true));
+      return m == null ? null : jsonDecode(m.group(1)!);
+    } catch (_) {
+      return null;
+    }
+  }
+
   static String _pickLang(dynamic map) {
     if (map is Map && map.isNotEmpty) {
       final en = map['en'];
@@ -188,22 +205,28 @@ class SeriesDetailService {
       return HtmlChapterSource.fetch(site, seriesUrl, Map<String, dynamic>.from(ch));
     }
 
-    final template = ch['urlTemplate']?.toString();
-    if (template == null || template.isEmpty) return [];
-
     final seriesUri = Uri.tryParse(seriesUrl);
     if (seriesUri == null) return [];
     final segments = seriesUri.pathSegments.where((s) => s.isNotEmpty).toList();
     if (segments.isEmpty) return [];
     final slug = segments.last;
 
-    final endpoint = Uri.tryParse(template.replaceAll('{slug}', slug));
-    if (endpoint == null) return [];
-
-    final json = await _getJson(endpoint, {
+    final headers = {
       'User-Agent': 'Mozilla/5.0',
       'Referer': '${seriesUri.scheme}://${seriesUri.host}/',
-    });
+    };
+
+    dynamic json;
+    if (ch['mode'] == 'nextdata') {
+      // The chapters are in the series page's own __NEXT_DATA__ (Next.js sites like Flame).
+      json = await _getNextData(seriesUri, headers);
+    } else {
+      final template = ch['urlTemplate']?.toString();
+      if (template == null || template.isEmpty) return [];
+      final endpoint = Uri.tryParse(template.replaceAll('{slug}', slug));
+      if (endpoint == null) return [];
+      json = await _getJson(endpoint, headers);
+    }
 
     dynamic node = json;
     for (final key in (ch['listPath']?.toString() ?? '').split('.')) {

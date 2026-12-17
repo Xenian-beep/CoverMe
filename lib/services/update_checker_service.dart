@@ -11,6 +11,7 @@ String normalizeChapter(String raw) {
   s = s.split(':').first;
   s = s.replaceFirst(RegExp(r'^chapter\s*'), '');
   s = s.replaceAll('-', '.');
+  s = s.replaceFirst(RegExp(r'\.0+$'), ''); // "42.00" is chapter 42
   return s.trim();
 }
 
@@ -112,12 +113,15 @@ class UpdateCheckerService {
 
       final lastNotified = notifBox.get(s.sourceUrl) as String?;
       if (latest != known && latest != lastNotified) {
-        await NotificationService.showNewChapter(
-          id: s.sourceUrl.hashCode & 0x7fffffff,
-          title: s.title,
-          chapter: latest,
-        );
-        await notifBox.put(s.sourceUrl, latest);
+        try {
+          await NotificationService.showNewChapter(
+            id: s.sourceUrl.hashCode & 0x7fffffff,
+            title: s.title,
+            chapter: latest,
+          );
+          // Only recorded once shown, so a failure is tried again next hour.
+          await notifBox.put(s.sourceUrl, latest);
+        } catch (_) {}
       }
     }
   }

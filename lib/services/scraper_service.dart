@@ -7,6 +7,7 @@ import '../models/discover_query.dart';
 import '../models/scraped_manga.dart';
 import 'mangadex_service.dart';
 import 'scraper_config_service.dart';
+import 'series_detail_service.dart';
 
 class ScraperService {
   static Map<String, dynamic>? _rulesCache;
@@ -69,6 +70,19 @@ class ScraperService {
         url,
         languages: siteLanguages(sourceSite),
       );
+    }
+
+    // "chapters": the newest chapter is the highest number in the site's chapter list (the same list the detail screen shows). For sites whose series page doesn't carry the list itself.
+    if (rule['mode'] == 'chapters') {
+      try {
+        final groups = await SeriesDetailService.fetchChapters(
+          [(site: sourceSite, url: url)],
+        );
+        for (final g in groups) {
+          if (g.value != null) return g.number; // sorted newest first
+        }
+      } catch (_) {}
+      return null;
     }
 
     try {
